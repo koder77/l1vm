@@ -1,4 +1,4 @@
- SSL/TLS socket tests, client side.
+; SSL/TLS socket tests, client side.
 ; Started by ../run-ssl-test.sh together with server.lisp.
 
 (define check (lambda (label ok)

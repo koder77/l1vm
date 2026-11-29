@@ -9,680 +9,642 @@ Q, 8, l2v_sockkind
 @, 24Q, 0
 Q, 1, netinitmain
 @, 88Q, 0
-B, 4, lit1
-@, 96Q, "NIL"
-Q, 1, lit1addr
-@, 100Q, 96Q
-B, 2, lit2
-@, 108Q, "T"
-Q, 1, lit2addr
-@, 110Q, 108Q
 Q, 1, lit3
-@, 118Q, 30012
+@, 96Q, 30012
 B, 10, lit4
-@, 126Q, "127.0.0.1"
+@, 104Q, "127.0.0.1"
 Q, 1, lit4addr
-@, 136Q, 126Q
+@, 114Q, 104Q
 Q, 1, lit5
-@, 144Q, -1
+@, 122Q, -1
 Q, 1, lit6
-@, 152Q, 5
+@, 130Q, 5
 Q, 1, lit7
-@, 160Q, 8
+@, 138Q, 8
 B, 16, lit8
-@, 168Q, "open ssl client"
+@, 146Q, "open ssl client"
 Q, 1, lit8addr
-@, 184Q, 168Q
+@, 162Q, 146Q
 Q, 1, lit9
-@, 192Q, 4
+@, 170Q, 4
 B, 21, lit10
-@, 200Q, "ssl client is socket"
+@, 178Q, "ssl client is socket"
 Q, 1, lit10addr
-@, 221Q, 200Q
+@, 199Q, 178Q
 B, 14, lit11
-@, 229Q, "ssl read-line"
+@, 207Q, "ssl read-line"
 Q, 1, lit11addr
-@, 243Q, 229Q
+@, 221Q, 207Q
 Q, 1, lit12
-@, 251Q, 4095
+@, 229Q, 4095
 B, 6, lit13
-@, 259Q, "alpha"
+@, 237Q, "alpha"
 Q, 1, lit13addr
-@, 265Q, 259Q
+@, 243Q, 237Q
 B, 15, lit14
-@, 273Q, "ssl write-line"
+@, 251Q, "ssl write-line"
 Q, 1, lit14addr
-@, 288Q, 273Q
+@, 266Q, 251Q
 B, 5, lit15
-@, 296Q, "beta"
+@, 274Q, "beta"
 Q, 1, lit15addr
-@, 301Q, 296Q
+@, 279Q, 274Q
 Q, 1, lit16
-@, 309Q, 0
+@, 287Q, 0
 B, 14, lit17
-@, 317Q, "ssl read-char"
+@, 295Q, "ssl read-char"
 Q, 1, lit17addr
-@, 331Q, 317Q
+@, 309Q, 295Q
 Q, 1, lit18
-@, 339Q, 67
+@, 317Q, 67
 B, 15, lit19
-@, 347Q, "ssl write-char"
+@, 325Q, "ssl write-char"
 Q, 1, lit19addr
-@, 362Q, 347Q
+@, 340Q, 325Q
 Q, 1, lit20
-@, 370Q, 66
+@, 348Q, 66
 B, 17, lit21
-@, 378Q, "close ssl client"
+@, 356Q, "close ssl client"
 Q, 1, lit21addr
-@, 395Q, 378Q
+@, 373Q, 356Q
 B, 25, lit22
-@, 403Q, "closed is not ssl socket"
+@, 381Q, "closed is not ssl socket"
 Q, 1, lit22addr
-@, 428Q, 403Q
+@, 406Q, 381Q
 B, 16, lit23
-@, 436Q, "ssl client done"
+@, 414Q, "ssl client done"
 Q, 1, lit23addr
-@, 452Q, 436Q
-B, 5, lit24
-@, 460Q, "PASS"
-Q, 1, lit24addr
-@, 465Q, 460Q
+@, 430Q, 414Q
 B, 6, lit25
-@, 473Q, "ok   "
+@, 438Q, "ok   "
 Q, 1, lit25addr
-@, 479Q, 473Q
+@, 444Q, 438Q
 B, 6, lit26
-@, 487Q, "FAIL "
+@, 452Q, "FAIL "
 Q, 1, lit26addr
-@, 493Q, 487Q
+@, 458Q, 452Q
 Q, 1, lit27
-@, 501Q, 1
+@, 466Q, 1
 Q, 1, lit28
-@, 509Q, 2
+@, 474Q, 2
 Q, 1, lit29
-@, 517Q, 3
+@, 482Q, 3
 Q, 1, lit30
-@, 525Q, 6
+@, 490Q, 6
 Q, 1, port
-@, 533Q, 0
+@, 498Q, 0
 Q, 1, host
-@, 541Q, 0
+@, 506Q, 0
 Q, 1, t1main
-@, 549Q, 0
+@, 514Q, 0
 Q, 1, t2main
-@, 557Q, 0
+@, 522Q, 0
 Q, 1, t3main
-@, 565Q, 0
+@, 530Q, 0
 Q, 1, t4main
-@, 573Q, 0
+@, 538Q, 0
 Q, 1, t5main
-@, 581Q, 0
+@, 546Q, 0
 Q, 1, t6main
-@, 589Q, 0
+@, 554Q, 0
 Q, 1, client
-@, 597Q, 0
+@, 562Q, 0
 Q, 1, t7main
-@, 605Q, 0
+@, 570Q, 0
 Q, 1, t8main
-@, 613Q, 0
-Q, 1, t9main
-@, 621Q, 0
+@, 578Q, 0
+Q, 1, discard9main
+@, 586Q, 0
 Q, 1, t10main
-@, 629Q, 0
+@, 594Q, 0
 Q, 1, t11main
-@, 637Q, 0
-Q, 1, t12main
-@, 645Q, 0
-B, 4096, sb13main
-@, 653Q, ""
-Q, 1, sb13mainaddr
-@, 4749Q, 653Q
-Q, 1, Pstr14main
-@, 4757Q, 0
+@, 602Q, 0
+B, 4096, sb12main
+@, 610Q, ""
+Q, 1, sb12mainaddr
+@, 4706Q, 610Q
+Q, 1, Pstr13main
+@, 4714Q, 0
+Q, 1, t14main
+@, 4722Q, 0
 Q, 1, t15main
-@, 4765Q, 0
-Q, 1, t16main
-@, 4773Q, 0
-B, 4096, sb17main
-@, 4781Q, ""
-Q, 1, sb17mainaddr
-@, 8877Q, 4781Q
-B, 4096, sb18main
-@, 8885Q, ""
-Q, 1, sb18mainaddr
-@, 12981Q, 8885Q
+@, 4730Q, 0
+B, 4096, sb16main
+@, 4738Q, ""
+Q, 1, sb16mainaddr
+@, 8834Q, 4738Q
+Q, 1, t17main
+@, 8842Q, 0
+Q, 1, t18main
+@, 8850Q, 0
 Q, 1, t19main
-@, 12989Q, 0
+@, 8858Q, 0
 Q, 1, t20main
-@, 12997Q, 0
+@, 8866Q, 0
 Q, 1, t21main
-@, 13005Q, 0
+@, 8874Q, 0
 Q, 1, t22main
-@, 13013Q, 0
+@, 8882Q, 0
 Q, 1, t23main
-@, 13021Q, 0
+@, 8890Q, 0
 Q, 1, t24main
-@, 13029Q, 0
+@, 8898Q, 0
 Q, 1, t25main
-@, 13037Q, 0
+@, 8906Q, 0
 Q, 1, t26main
-@, 13045Q, 0
+@, 8914Q, 0
 Q, 1, t27main
-@, 13053Q, 0
+@, 8922Q, 0
 Q, 1, t28main
-@, 13061Q, 0
+@, 8930Q, 0
 Q, 1, t29main
-@, 13069Q, 0
+@, 8938Q, 0
 Q, 1, t30main
-@, 13077Q, 0
+@, 8946Q, 0
 Q, 1, t31main
-@, 13085Q, 0
+@, 8954Q, 0
 Q, 1, t32main
-@, 13093Q, 0
-Q, 1, t33main
-@, 13101Q, 0
-Q, 1, t34main
-@, 13109Q, 0
-Q, 1, t35main
-@, 13117Q, 0
-Q, 1, t36main
-@, 13125Q, 0
-Q, 1, t37main
-@, 13133Q, 0
-Q, 1, t38main
-@, 13141Q, 0
-Q, 1, t39main
-@, 13149Q, 0
-B, 4096, sb40main
-@, 13157Q, ""
-Q, 1, sb40mainaddr
-@, 17253Q, 13157Q
+@, 8962Q, 0
 Q, 1, labelcheck
-@, 17261Q, 0
+@, 8970Q, 0
 Q, 1, okcheck
-@, 17269Q, 0
+@, 8978Q, 0
 Q, 1, t1check
-@, 17277Q, 0
-B, 4096, sb2check
-@, 17285Q, ""
-Q, 1, sb2checkaddr
-@, 21381Q, 17285Q
+@, 8986Q, 0
+Q, 1, t2check
+@, 8994Q, 0
 B, 4096, sb3check
-@, 21389Q, ""
+@, 9002Q, ""
 Q, 1, sb3checkaddr
-@, 25485Q, 21389Q
+@, 13098Q, 9002Q
 B, 4096, sb4check
-@, 25493Q, ""
+@, 13106Q, ""
 Q, 1, sb4checkaddr
-@, 29589Q, 25493Q
-B, 4096, sb5check
-@, 29597Q, ""
-Q, 1, sb5checkaddr
-@, 33693Q, 29597Q
+@, 17202Q, 13106Q
 Q, 1, hl2v_socket_kind
-@, 33701Q, 0
+@, 17210Q, 0
 Q, 1, kl2v_socket_kind
-@, 33709Q, 0
+@, 17218Q, 0
 Q, 1, fl2v_socket_kind
-@, 33717Q, 0
+@, 17226Q, 0
 Q, 1, offl2v_socket_kind
-@, 33725Q, 0
+@, 17234Q, 0
 Q, 1, hl2v_close_socket
-@, 33733Q, 0
+@, 17242Q, 0
 Q, 1, kl2v_close_socket
-@, 33741Q, 0
+@, 17250Q, 0
 Q, 1, sl2v_close_socket
-@, 33749Q, 0
+@, 17258Q, 0
 Q, 1, fl2v_close_socket
-@, 33757Q, 0
+@, 17266Q, 0
 Q, 1, ol2v_close_socket
-@, 33765Q, 0
+@, 17274Q, 0
 B, 14, modulestr@string
-@, 33773Q, "libl1vmstring"
+@, 17282Q, "libl1vmstring"
 Q, 1, modulestr@stringaddr
-@, 33787Q, 33773Q
+@, 17296Q, 17282Q
 B, 11, lenstr@string
-@, 33795Q, "string_len"
+@, 17304Q, "string_len"
 Q, 1, lenstr@stringaddr
-@, 33806Q, 33795Q
+@, 17315Q, 17304Q
 B, 12, copystr@string
-@, 33814Q, "string_copy"
+@, 17323Q, "string_copy"
 Q, 1, copystr@stringaddr
-@, 33826Q, 33814Q
+@, 17335Q, 17323Q
 B, 11, catstr@string
-@, 33834Q, "string_cat"
+@, 17343Q, "string_cat"
 Q, 1, catstr@stringaddr
-@, 33845Q, 33834Q
+@, 17354Q, 17343Q
 B, 23, int64tostringstr@string
-@, 33853Q, "string_int64_to_string"
+@, 17362Q, "string_int64_to_string"
 Q, 1, int64tostringstr@stringaddr
-@, 33876Q, 33853Q
+@, 17385Q, 17362Q
 B, 25, bytetohexstringstr@string
-@, 33884Q, "string_byte_to_hexstring"
+@, 17393Q, "string_byte_to_hexstring"
 Q, 1, bytetohexstringstr@stringaddr
-@, 33909Q, 33884Q
+@, 17418Q, 17393Q
 B, 24, doubletostringstr@string
-@, 33917Q, "string_double_to_string"
+@, 17426Q, "string_double_to_string"
 Q, 1, doubletostringstr@stringaddr
-@, 33941Q, 33917Q
+@, 17450Q, 17426Q
 B, 25, bytenumtostringstr@string
-@, 33949Q, "string_bytenum_to_string"
+@, 17458Q, "string_bytenum_to_string"
 Q, 1, bytenumtostringstr@stringaddr
-@, 33974Q, 33949Q
+@, 17483Q, 17458Q
 B, 23, stringtoarraystr@string
-@, 33982Q, "string_string_to_array"
+@, 17491Q, "string_string_to_array"
 Q, 1, stringtoarraystr@stringaddr
-@, 34005Q, 33982Q
+@, 17514Q, 17491Q
 B, 23, arraytostringstr@string
-@, 34013Q, "string_array_to_string"
+@, 17522Q, "string_array_to_string"
 Q, 1, arraytostringstr@stringaddr
-@, 34036Q, 34013Q
+@, 17545Q, 17522Q
 B, 12, stringleftstr@string
-@, 34044Q, "string_left"
+@, 17553Q, "string_left"
 Q, 1, stringleftstr@stringaddr
-@, 34056Q, 34044Q
+@, 17565Q, 17553Q
 B, 13, stringrightstr@string
-@, 34064Q, "string_right"
+@, 17573Q, "string_right"
 Q, 1, stringrightstr@stringaddr
-@, 34077Q, 34064Q
+@, 17586Q, 17573Q
 B, 11, stringmidstr@string
-@, 34085Q, "string_mid"
+@, 17594Q, "string_mid"
 Q, 1, stringmidstr@stringaddr
-@, 34096Q, 34085Q
+@, 17605Q, 17594Q
 B, 17, stringtostringstr@string
-@, 34104Q, "string_to_string"
+@, 17613Q, "string_to_string"
 Q, 1, stringtostringstr@stringaddr
-@, 34121Q, 34104Q
+@, 17630Q, 17613Q
 B, 15, stringcomparestr@string
-@, 34129Q, "string_compare"
+@, 17638Q, "string_compare"
 Q, 1, stringcomparestr@stringaddr
-@, 34144Q, 34129Q
+@, 17653Q, 17638Q
 B, 20, stringmemtostringstr@string
-@, 34152Q, "stringmem_to_string"
+@, 17661Q, "stringmem_to_string"
 Q, 1, stringmemtostringstr@stringaddr
-@, 34172Q, 34152Q
+@, 17681Q, 17661Q
 B, 24, stringmemsearchstr@string
-@, 34180Q, "stringmem_search_string"
+@, 17689Q, "stringmem_search_string"
 Q, 1, stringmemsearchstr@stringaddr
-@, 34204Q, 34180Q
+@, 17713Q, 17689Q
 B, 13, stringregexstr@string
-@, 34212Q, "string_regex"
+@, 17721Q, "string_regex"
 Q, 1, stringregexstr@stringaddr
-@, 34225Q, 34212Q
+@, 17734Q, 17721Q
 B, 14, stringsearchstr@string
-@, 34233Q, "string_search"
+@, 17742Q, "string_search"
 Q, 1, stringsearchstr@stringaddr
-@, 34247Q, 34233Q
+@, 17756Q, 17742Q
 B, 18, string_array_sortstr@string
-@, 34255Q, "string_array_sort"
+@, 17764Q, "string_array_sort"
 Q, 1, string_array_sortstr@stringaddr
-@, 34273Q, 34255Q
+@, 17782Q, 17764Q
 B, 20, string_array_searchstr@string
-@, 34281Q, "string_array_search"
+@, 17790Q, "string_array_search"
 Q, 1, string_array_searchstr@stringaddr
-@, 34301Q, 34281Q
+@, 17810Q, 17790Q
 B, 19, string_mid_to_bytestr@string
-@, 34309Q, "string_mid_to_byte"
+@, 17818Q, "string_mid_to_byte"
 Q, 1, string_mid_to_bytestr@stringaddr
-@, 34328Q, 34309Q
+@, 17837Q, 17818Q
 B, 22, bytenumbytetostringstr@string
-@, 34336Q, "string_byte_to_string"
+@, 17845Q, "string_byte_to_string"
 Q, 1, bytenumbytetostringstr@stringaddr
-@, 34358Q, 34336Q
+@, 17867Q, 17845Q
 B, 14, stringverifystr@string
-@, 34366Q, "string_verify"
+@, 17875Q, "string_verify"
 Q, 1, stringverifystr@stringaddr
-@, 34380Q, 34366Q
+@, 17889Q, 17875Q
 B, 8, get_envstr@string
-@, 34388Q, "get_env"
+@, 17897Q, "get_env"
 Q, 1, get_envstr@stringaddr
-@, 34396Q, 34388Q
+@, 17905Q, 17897Q
 B, 8, set_envstr@string
-@, 34404Q, "set_env"
+@, 17913Q, "set_env"
 Q, 1, set_envstr@stringaddr
-@, 34412Q, 34404Q
+@, 17921Q, 17913Q
 B, 18, stringparsejsonstr@string
-@, 34420Q, "string_parse_json"
+@, 17929Q, "string_parse_json"
 Q, 1, stringparsejsonstr@stringaddr
-@, 34438Q, 34420Q
+@, 17947Q, 17929Q
 B, 18, string_format_numstr@string
-@, 34446Q, "string_format_num"
+@, 17955Q, "string_format_num"
 Q, 1, string_format_numstr@stringaddr
-@, 34464Q, 34446Q
+@, 17973Q, 17955Q
 B, 12, string_paddstr@string
-@, 34472Q, "string_padd"
+@, 17981Q, "string_padd"
 Q, 1, string_paddstr@stringaddr
-@, 34484Q, 34472Q
+@, 17993Q, 17981Q
 B, 15, tolowerstr@string
-@, 34492Q, "string_tolower"
+@, 18001Q, "string_tolower"
 Q, 1, tolowerstr@stringaddr
-@, 34507Q, 34492Q
+@, 18016Q, 18001Q
 B, 15, toupperstr@string
-@, 34515Q, "string_toupper"
+@, 18024Q, "string_toupper"
 Q, 1, toupperstr@stringaddr
-@, 34530Q, 34515Q
+@, 18039Q, 18024Q
 Q, 1, len@string
-@, 34538Q, 0
+@, 18047Q, 0
 Q, 1, copy@string
-@, 34546Q, 1
+@, 18055Q, 1
 Q, 1, cat@string
-@, 34554Q, 2
+@, 18063Q, 2
 Q, 1, int64tostring@string
-@, 34562Q, 3
+@, 18071Q, 3
 Q, 1, bytetohexstring@string
-@, 34570Q, 4
+@, 18079Q, 4
 Q, 1, doubletostring@string
-@, 34578Q, 5
+@, 18087Q, 5
 Q, 1, bytenumtostring@string
-@, 34586Q, 6
+@, 18095Q, 6
 Q, 1, stringtoarray@string
-@, 34594Q, 7
+@, 18103Q, 7
 Q, 1, arraytostring@string
-@, 34602Q, 8
+@, 18111Q, 8
 Q, 1, stringleft@string
-@, 34610Q, 9
+@, 18119Q, 9
 Q, 1, stringright@string
-@, 34618Q, 10
+@, 18127Q, 10
 Q, 1, stringmid@string
-@, 34626Q, 11
+@, 18135Q, 11
 Q, 1, stringtostring@string
-@, 34634Q, 12
+@, 18143Q, 12
 Q, 1, stringcompare@string
-@, 34642Q, 13
+@, 18151Q, 13
 Q, 1, stringmemtostring@string
-@, 34650Q, 14
+@, 18159Q, 14
 Q, 1, stringmemsearch@string
-@, 34658Q, 15
+@, 18167Q, 15
 Q, 1, stringregex@string
-@, 34666Q, 16
+@, 18175Q, 16
 Q, 1, stringsearch@string
-@, 34674Q, 17
+@, 18183Q, 17
 Q, 1, get_env@string
-@, 34682Q, 18
+@, 18191Q, 18
 Q, 1, set_env@string
-@, 34690Q, 19
+@, 18199Q, 19
 Q, 1, stringparsejson@string
-@, 34698Q, 20
+@, 18207Q, 20
 Q, 1, string_array_sort@string
-@, 34706Q, 21
+@, 18215Q, 21
 Q, 1, string_array_search@string
-@, 34714Q, 22
+@, 18223Q, 22
 Q, 1, string_mid_to_byte@string
-@, 34722Q, 23
+@, 18231Q, 23
 Q, 1, bytenumbytetostring@string
-@, 34730Q, 24
+@, 18239Q, 24
 Q, 1, stringverify@string
-@, 34738Q, 25
+@, 18247Q, 25
 Q, 1, string_format_num@string
-@, 34746Q, 26
+@, 18255Q, 26
 Q, 1, string_padd@string
-@, 34754Q, 27
+@, 18263Q, 27
 Q, 1, tolower@string
-@, 34762Q, 28
+@, 18271Q, 28
 Q, 1, toupper@string
-@, 34770Q, 29
+@, 18279Q, 29
 Q, 1, mod@string
-@, 34778Q, 0
+@, 18287Q, 0
 B, 11, modulestr@net
-@, 34786Q, "libl1vmnet"
+@, 18295Q, "libl1vmnet"
 Q, 1, modulestr@netaddr
-@, 34797Q, 34786Q
+@, 18306Q, 18295Q
 B, 13, initstr@net
-@, 34805Q, "init_sockets"
+@, 18314Q, "init_sockets"
 Q, 1, initstr@netaddr
-@, 34818Q, 34805Q
+@, 18327Q, 18314Q
 B, 19, open_server_socketstr@net
-@, 34826Q, "open_server_socket"
+@, 18335Q, "open_server_socket"
 Q, 1, open_server_socketstr@netaddr
-@, 34845Q, 34826Q
+@, 18354Q, 18335Q
 B, 19, open_accept_serverstr@net
-@, 34853Q, "open_accept_server"
+@, 18362Q, "open_accept_server"
 Q, 1, open_accept_serverstr@netaddr
-@, 34872Q, 34853Q
+@, 18381Q, 18362Q
 B, 19, open_client_socketstr@net
-@, 34880Q, "open_client_socket"
+@, 18389Q, "open_client_socket"
 Q, 1, open_client_socketstr@netaddr
-@, 34899Q, 34880Q
+@, 18408Q, 18389Q
 B, 20, close_server_socketstr@net
-@, 34907Q, "close_server_socket"
+@, 18416Q, "close_server_socket"
 Q, 1, close_server_socketstr@netaddr
-@, 34927Q, 34907Q
+@, 18436Q, 18416Q
 B, 20, close_accept_serverstr@net
-@, 34935Q, "close_accept_server"
+@, 18444Q, "close_accept_server"
 Q, 1, close_accept_serverstr@netaddr
-@, 34955Q, 34935Q
+@, 18464Q, 18444Q
 B, 20, close_client_socketstr@net
-@, 34963Q, "close_client_socket"
+@, 18472Q, "close_client_socket"
 Q, 1, close_client_socketstr@netaddr
-@, 34983Q, 34963Q
+@, 18492Q, 18472Q
 B, 15, get_clientaddrstr@net
-@, 34991Q, "get_clientaddr"
+@, 18500Q, "get_clientaddr"
 Q, 1, get_clientaddrstr@netaddr
-@, 35006Q, 34991Q
+@, 18515Q, 18500Q
 B, 13, get_hostnamestr@net
-@, 35014Q, "get_hostname"
+@, 18523Q, "get_hostname"
 Q, 1, get_hostnamestr@netaddr
-@, 35027Q, 35014Q
+@, 18536Q, 18523Q
 B, 15, get_hostbynamestr@net
-@, 35035Q, "get_hostbyname"
+@, 18544Q, "get_hostbyname"
 Q, 1, get_hostbynamestr@netaddr
-@, 35050Q, 35035Q
+@, 18559Q, 18544Q
 B, 15, get_hostbyaddrstr@net
-@, 35058Q, "get_hostbyaddr"
+@, 18567Q, "get_hostbyaddr"
 Q, 1, get_hostbyaddrstr@netaddr
-@, 35073Q, 35058Q
+@, 18582Q, 18567Q
 B, 17, socket_read_bytestr@net
-@, 35081Q, "socket_read_byte"
+@, 18590Q, "socket_read_byte"
 Q, 1, socket_read_bytestr@netaddr
-@, 35098Q, 35081Q
+@, 18607Q, 18590Q
 B, 18, socket_read_int64str@net
-@, 35106Q, "socket_read_int64"
+@, 18615Q, "socket_read_int64"
 Q, 1, socket_read_int64str@netaddr
-@, 35124Q, 35106Q
+@, 18633Q, 18615Q
 B, 19, socket_read_doublestr@net
-@, 35132Q, "socket_read_double"
+@, 18641Q, "socket_read_double"
 Q, 1, socket_read_doublestr@netaddr
-@, 35151Q, 35132Q
+@, 18660Q, 18641Q
 B, 19, socket_read_stringstr@net
-@, 35159Q, "socket_read_string"
+@, 18668Q, "socket_read_string"
 Q, 1, socket_read_stringstr@netaddr
-@, 35178Q, 35159Q
+@, 18687Q, 18668Q
 B, 18, socket_write_bytestr@net
-@, 35186Q, "socket_write_byte"
+@, 18695Q, "socket_write_byte"
 Q, 1, socket_write_bytestr@netaddr
-@, 35204Q, 35186Q
+@, 18713Q, 18695Q
 B, 19, socket_write_int64str@net
-@, 35212Q, "socket_write_int64"
+@, 18721Q, "socket_write_int64"
 Q, 1, socket_write_int64str@netaddr
-@, 35231Q, 35212Q
+@, 18740Q, 18721Q
 B, 20, socket_write_doublestr@net
-@, 35239Q, "socket_write_double"
+@, 18748Q, "socket_write_double"
 Q, 1, socket_write_doublestr@netaddr
-@, 35259Q, 35239Q
+@, 18768Q, 18748Q
 B, 20, socket_write_stringstr@net
-@, 35267Q, "socket_write_string"
+@, 18776Q, "socket_write_string"
 Q, 1, socket_write_stringstr@netaddr
-@, 35287Q, 35267Q
+@, 18796Q, 18776Q
 B, 19, data_store_int64str@net
-@, 35295Q, "socket_store_int64"
+@, 18804Q, "socket_store_int64"
 Q, 1, data_store_int64str@netaddr
-@, 35314Q, 35295Q
+@, 18823Q, 18804Q
 B, 20, data_store_doublestr@net
-@, 35322Q, "socket_store_double"
+@, 18831Q, "socket_store_double"
 Q, 1, data_store_doublestr@netaddr
-@, 35342Q, 35322Q
+@, 18851Q, 18831Q
 B, 20, data_store_stringstr@net
-@, 35350Q, "socket_store_string"
+@, 18859Q, "socket_store_string"
 Q, 1, data_store_stringstr@netaddr
-@, 35370Q, 35350Q
+@, 18879Q, 18859Q
 B, 17, data_get_int64str@net
-@, 35378Q, "socket_get_int64"
+@, 18887Q, "socket_get_int64"
 Q, 1, data_get_int64str@netaddr
-@, 35395Q, 35378Q
+@, 18904Q, 18887Q
 B, 18, data_get_doublestr@net
-@, 35403Q, "socket_get_double"
+@, 18912Q, "socket_get_double"
 Q, 1, data_get_doublestr@netaddr
-@, 35421Q, 35403Q
+@, 18930Q, 18912Q
 B, 18, data_get_stringstr@net
-@, 35429Q, "socket_get_string"
+@, 18938Q, "socket_get_string"
 Q, 1, data_get_stringstr@netaddr
-@, 35447Q, 35429Q
+@, 18956Q, 18938Q
 B, 20, data_remove_int64str@net
-@, 35455Q, "socket_remove_int64"
+@, 18964Q, "socket_remove_int64"
 Q, 1, data_remove_int64str@netaddr
-@, 35475Q, 35455Q
+@, 18984Q, 18964Q
 B, 21, data_remove_doublestr@net
-@, 35483Q, "socket_remove_double"
+@, 18992Q, "socket_remove_double"
 Q, 1, data_remove_doublestr@netaddr
-@, 35504Q, 35483Q
+@, 19013Q, 18992Q
 B, 21, data_remove_stringstr@net
-@, 35512Q, "socket_remove_string"
+@, 19021Q, "socket_remove_string"
 Q, 1, data_remove_stringstr@netaddr
-@, 35533Q, 35512Q
+@, 19042Q, 19021Q
 B, 16, data_get_infostr@net
-@, 35541Q, "socket_get_info"
+@, 19050Q, "socket_get_info"
 Q, 1, data_get_infostr@netaddr
-@, 35557Q, 35541Q
+@, 19066Q, 19050Q
 B, 9, free@netstr
-@, 35565Q, "free_mem"
+@, 19074Q, "free_mem"
 Q, 1, free@netstraddr
-@, 35574Q, 35565Q
+@, 19083Q, 19074Q
 B, 27, get_mimetype_from_filenamestr@net
-@, 35582Q, "get_mimetype_from_filename"
+@, 19091Q, "get_mimetype_from_filename"
 Q, 1, get_mimetype_from_filenamestr@netaddr
-@, 35609Q, 35582Q
+@, 19118Q, 19091Q
 B, 17, socket_send_filestr@net
-@, 35617Q, "socket_send_file"
+@, 19126Q, "socket_send_file"
 Q, 1, socket_send_filestr@netaddr
-@, 35634Q, 35617Q
+@, 19143Q, 19126Q
 B, 18, socket_handle_getstr@net
-@, 35642Q, "socket_handle_get"
+@, 19151Q, "socket_handle_get"
 Q, 1, socket_handle_getstr@netaddr
-@, 35660Q, 35642Q
+@, 19169Q, 19151Q
 B, 16, socket_get_filestr@net
-@, 35668Q, "socket_get_file"
+@, 19177Q, "socket_get_file"
 Q, 1, socket_get_filestr@netaddr
-@, 35684Q, 35668Q
+@, 19193Q, 19177Q
 B, 23, socket_read_byte_arraystr@net
-@, 35692Q, "socket_read_byte_array"
+@, 19201Q, "socket_read_byte_array"
 Q, 1, socket_read_byte_arraystr@netaddr
-@, 35715Q, 35692Q
+@, 19224Q, 19201Q
 B, 24, socket_write_byte_arraystr@net
-@, 35723Q, "socket_write_byte_array"
+@, 19232Q, "socket_write_byte_array"
 Q, 1, socket_write_byte_arraystr@netaddr
-@, 35747Q, 35723Q
+@, 19256Q, 19232Q
 B, 23, open_server_socket_sslstr@net
-@, 35755Q, "open_server_socket_ssl"
+@, 19264Q, "open_server_socket_ssl"
 Q, 1, open_server_socket_sslstr@netaddr
-@, 35778Q, 35755Q
+@, 19287Q, 19264Q
 B, 23, open_accept_server_sslstr@net
-@, 35786Q, "open_accept_server_ssl"
+@, 19295Q, "open_accept_server_ssl"
 Q, 1, open_accept_server_sslstr@netaddr
-@, 35809Q, 35786Q
+@, 19318Q, 19295Q
 B, 23, open_client_socket_sslstr@net
-@, 35817Q, "open_client_socket_ssl"
+@, 19326Q, "open_client_socket_ssl"
 Q, 1, open_client_socket_sslstr@netaddr
-@, 35840Q, 35817Q
+@, 19349Q, 19326Q
 B, 24, close_server_socket_sslstr@net
-@, 35848Q, "close_server_socket_ssl"
+@, 19357Q, "close_server_socket_ssl"
 Q, 1, close_server_socket_sslstr@netaddr
-@, 35872Q, 35848Q
+@, 19381Q, 19357Q
 B, 24, close_accept_server_sslstr@net
-@, 35880Q, "close_accept_server_ssl"
+@, 19389Q, "close_accept_server_ssl"
 Q, 1, close_accept_server_sslstr@netaddr
-@, 35904Q, 35880Q
+@, 19413Q, 19389Q
 B, 24, close_client_socket_sslstr@net
-@, 35912Q, "close_client_socket_ssl"
+@, 19421Q, "close_client_socket_ssl"
 Q, 1, close_client_socket_sslstr@netaddr
-@, 35936Q, 35912Q
+@, 19445Q, 19421Q
 Q, 1, init@net
-@, 35944Q, 0
+@, 19453Q, 0
 Q, 1, open_server_socket@net
-@, 35952Q, 1
+@, 19461Q, 1
 Q, 1, open_accept_server@net
-@, 35960Q, 2
+@, 19469Q, 2
 Q, 1, open_client_socket@net
-@, 35968Q, 3
+@, 19477Q, 3
 Q, 1, close_server_socket@net
-@, 35976Q, 4
+@, 19485Q, 4
 Q, 1, close_accept_server@net
-@, 35984Q, 5
+@, 19493Q, 5
 Q, 1, close_client_socket@net
-@, 35992Q, 6
+@, 19501Q, 6
 Q, 1, get_clientaddr@net
-@, 36000Q, 7
+@, 19509Q, 7
 Q, 1, get_hostname@net
-@, 36008Q, 8
+@, 19517Q, 8
 Q, 1, get_hostbyname@net
-@, 36016Q, 9
+@, 19525Q, 9
 Q, 1, get_hostbyaddr@net
-@, 36024Q, 10
+@, 19533Q, 10
 Q, 1, socket_read_byte@net
-@, 36032Q, 11
+@, 19541Q, 11
 Q, 1, socket_read_int64@net
-@, 36040Q, 12
+@, 19549Q, 12
 Q, 1, socket_read_double@net
-@, 36048Q, 13
+@, 19557Q, 13
 Q, 1, socket_read_string@net
-@, 36056Q, 14
+@, 19565Q, 14
 Q, 1, socket_write_byte@net
-@, 36064Q, 15
+@, 19573Q, 15
 Q, 1, socket_write_int64@net
-@, 36072Q, 16
+@, 19581Q, 16
 Q, 1, socket_write_double@net
-@, 36080Q, 17
+@, 19589Q, 17
 Q, 1, socket_write_string@net
-@, 36088Q, 18
+@, 19597Q, 18
 Q, 1, free@net
-@, 36096Q, 19
+@, 19605Q, 19
 Q, 1, get_mimetype_from_filename@net
-@, 36104Q, 20
+@, 19613Q, 20
 Q, 1, socket_send_file@net
-@, 36112Q, 21
+@, 19621Q, 21
 Q, 1, socket_handle_get@net
-@, 36120Q, 22
+@, 19629Q, 22
 Q, 1, data_store_int64@net
-@, 36128Q, 23
+@, 19637Q, 23
 Q, 1, data_store_double@net
-@, 36136Q, 24
+@, 19645Q, 24
 Q, 1, data_store_string@net
-@, 36144Q, 25
+@, 19653Q, 25
 Q, 1, data_get_int64@net
-@, 36152Q, 26
+@, 19661Q, 26
 Q, 1, data_get_double@net
-@, 36160Q, 27
+@, 19669Q, 27
 Q, 1, data_get_string@net
-@, 36168Q, 28
+@, 19677Q, 28
 Q, 1, data_remove_int64@net
-@, 36176Q, 29
+@, 19685Q, 29
 Q, 1, data_remove_double@net
-@, 36184Q, 30
+@, 19693Q, 30
 Q, 1, data_remove_string@net
-@, 36192Q, 31
+@, 19701Q, 31
 Q, 1, data_get_info@net
-@, 36200Q, 32
+@, 19709Q, 32
 Q, 1, socket_get_file@net
-@, 36208Q, 33
+@, 19717Q, 33
 Q, 1, socket_read_byte_array@net
-@, 36216Q, 34
+@, 19725Q, 34
 Q, 1, socket_write_byte_array@net
-@, 36224Q, 35
+@, 19733Q, 35
 Q, 1, open_server_socket_ssl@net
-@, 36232Q, 36
+@, 19741Q, 36
 Q, 1, open_accept_server_ssl@net
-@, 36240Q, 37
+@, 19749Q, 37
 Q, 1, open_client_socket_ssl@net
-@, 36248Q, 38
+@, 19757Q, 38
 Q, 1, close_server_socket_ssl@net
-@, 36256Q, 39
+@, 19765Q, 39
 Q, 1, close_accept_server_ssl@net
-@, 36264Q, 40
+@, 19773Q, 40
 Q, 1, close_client_socket_ssl@net
-@, 36272Q, 41
+@, 19781Q, 41
 Q, 1, mod@net
-@, 36280Q, 0
+@, 19789Q, 0
 Q, 1, maxind@net
-@, 36288Q, 0
+@, 19797Q, 0
 .dend
 .code
 jmp :main
@@ -784,7 +746,7 @@ loada lit8addr, 0, 6
 stpushi 6
 jsr :check
 stpopi 7
-load t9main, 0, 8
+load discard9main, 0, 8
 pullqw 7, 8, 0
 stpopi 4
 stpopi 3
@@ -811,59 +773,54 @@ loada lit10addr, 0, 6
 stpushi 6
 jsr :check
 stpopi 7
-load t12main, 0, 8
+load discard9main, 0, 8
 pullqw 7, 8, 0
 stpopi 4
 stpopi 3
 stpopi 2
 stpopi 1
-load sb13main, 0, 1
-load Pstr14main, 0, 2
+load sb12main, 0, 1
+load Pstr13main, 0, 2
 pullqw 1, 2, 0
 stpushi 1
 loada client, 0, 2
 stpushi 2
-loada Pstr14main, 0, 3
+loada Pstr13main, 0, 3
 stpushi 3
 loada lit12, 0, 4
 stpushi 4
 jsr :socket_read_string
 stpopi 5
-load t15main, 0, 6
+load t14main, 0, 6
 pullqw 5, 6, 0
 stpopi 1
-loada sb17mainaddr, 0, 1
+loada sb16mainaddr, 0, 1
 stpushi 1
-loada Pstr14main, 0, 2
+loada Pstr13main, 0, 2
 stpushi 2
 jsr :string_copy
-loada sb18mainaddr, 0, 1
+loada sb16mainaddr, 0, 1
 stpushi 1
 loada lit13addr, 0, 2
 stpushi 2
-jsr :string_copy
-loada sb17mainaddr, 0, 1
-stpushi 1
-loada sb18mainaddr, 0, 2
-stpushi 2
 jsr :string_compare
 stpopi 3
-load t19main, 0, 4
+load t17main, 0, 4
 pullqw 3, 4, 0
-loada t19main, 0, 1
+loada t17main, 0, 1
 loada zero, 0, 2
 eqi 1, 2, 3
-load t16main, 0, 4
+load t15main, 0, 4
 pullqw 3, 4, 0
 stpushi 1
 stpushi 2
-loada t16main, 0, 3
+loada t15main, 0, 3
 stpushi 3
 loada lit11addr, 0, 4
 stpushi 4
 jsr :check
 stpopi 5
-load t20main, 0, 6
+load discard9main, 0, 6
 pullqw 5, 6, 0
 stpopi 2
 stpopi 1
@@ -873,22 +830,22 @@ loada lit15addr, 0, 2
 stpushi 2
 jsr :socket_write_string
 stpopi 3
-load t21main, 0, 4
+load t18main, 0, 4
 pullqw 3, 4, 0
-loada t21main, 0, 1
+loada t18main, 0, 1
 loada lit16, 0, 2
 eqi 1, 2, 3
-load t22main, 0, 4
+load t19main, 0, 4
 pullqw 3, 4, 0
 stpushi 1
 stpushi 2
-loada t22main, 0, 3
+loada t19main, 0, 3
 stpushi 3
 loada lit14addr, 0, 4
 stpushi 4
 jsr :check
 stpopi 5
-load t23main, 0, 6
+load discard9main, 0, 6
 pullqw 5, 6, 0
 stpopi 2
 stpopi 1
@@ -896,21 +853,21 @@ loada client, 0, 1
 stpushi 1
 jsr :socket_read_byte
 stpopi 2
-load t24main, 0, 3
+load t20main, 0, 3
 pullqw 2, 3, 0
 stpopi 3
-load t25main, 0, 4
+load t21main, 0, 4
 pullqw 3, 4, 0
-loada t24main, 0, 1
+loada t20main, 0, 1
 loada zero, 0, 2
 eqi 1, 2, 3
-load t26main, 0, 4
+load t22main, 0, 4
 pullqw 3, 4, 0
-loada t26main, 0, 1
+loada t22main, 0, 1
 jmpi 1, :if_2
 jmp :else_2
 :if_2
-loada t25main, 0, 2
+loada t21main, 0, 2
 stpushi 2
 jmp :endif_2
 :else_2
@@ -918,22 +875,22 @@ loada lit5, 0, 1
 stpushi 1
 :endif_2
 stpopi 1
-load t27main, 0, 2
+load t23main, 0, 2
 pullqw 1, 2, 0
-loada t27main, 0, 1
+loada t23main, 0, 1
 loada lit18, 0, 2
 eqi 1, 2, 3
-load t28main, 0, 4
+load t24main, 0, 4
 pullqw 3, 4, 0
 stpushi 1
 stpushi 2
-loada t28main, 0, 3
+loada t24main, 0, 3
 stpushi 3
 loada lit17addr, 0, 4
 stpushi 4
 jsr :check
 stpopi 5
-load t29main, 0, 6
+load discard9main, 0, 6
 pullqw 5, 6, 0
 stpopi 2
 stpopi 1
@@ -943,22 +900,22 @@ loada lit20, 0, 2
 stpushi 2
 jsr :socket_write_byte
 stpopi 3
-load t30main, 0, 4
+load t25main, 0, 4
 pullqw 3, 4, 0
-loada t30main, 0, 1
+loada t25main, 0, 1
 loada lit16, 0, 2
 eqi 1, 2, 3
-load t31main, 0, 4
+load t26main, 0, 4
 pullqw 3, 4, 0
 stpushi 1
 stpushi 2
-loada t31main, 0, 3
+loada t26main, 0, 3
 stpushi 3
 loada lit19addr, 0, 4
 stpushi 4
 jsr :check
 stpopi 5
-load t32main, 0, 6
+load discard9main, 0, 6
 pullqw 5, 6, 0
 stpopi 2
 stpopi 1
@@ -966,22 +923,22 @@ loada client, 0, 1
 stpushi 1
 jsr :l2v_close_socket
 stpopi 2
-load t33main, 0, 3
+load t27main, 0, 3
 pullqw 2, 3, 0
-loada t33main, 0, 1
+loada t27main, 0, 1
 loada lit16, 0, 2
 eqi 1, 2, 3
-load t34main, 0, 4
+load t28main, 0, 4
 pullqw 3, 4, 0
 stpushi 1
 stpushi 2
-loada t34main, 0, 3
+loada t28main, 0, 3
 stpushi 3
 loada lit21addr, 0, 4
 stpushi 4
 jsr :check
 stpopi 5
-load t35main, 0, 6
+load discard9main, 0, 6
 pullqw 5, 6, 0
 stpopi 2
 stpopi 1
@@ -989,44 +946,45 @@ loada client, 0, 1
 stpushi 1
 jsr :l2v_socket_kind
 stpopi 2
-load t36main, 0, 3
+load t29main, 0, 3
 pullqw 2, 3, 0
-loada t36main, 0, 1
+loada t29main, 0, 1
 loada lit9, 0, 2
 greqi 1, 2, 3
-load t37main, 0, 4
+load t30main, 0, 4
 pullqw 3, 4, 0
-loada t37main, 0, 5
+loada t30main, 0, 5
 loada zero, 0, 6
-eqi 5, 6, 7
-load t38main, 0, 8
+neqi 5, 6, 7
+load t31main, 0, 8
 pullqw 7, 8, 0
+loada t31main, 0, 7
+eqi 7, 6, 8
+load t32main, 0, 9
+pullqw 8, 9, 0
 stpushi 1
 stpushi 2
 stpushi 3
 stpushi 4
 stpushi 5
 stpushi 6
-loada t38main, 0, 7
 stpushi 7
-loada lit22addr, 0, 8
+loada t32main, 0, 8
 stpushi 8
+loada lit22addr, 0, 9
+stpushi 9
 jsr :check
-stpopi 9
-load t39main, 0, 10
-pullqw 9, 10, 0
+stpopi 10
+load discard9main, 0, 11
+pullqw 10, 11, 0
+stpopi 7
 stpopi 6
 stpopi 5
 stpopi 4
 stpopi 3
 stpopi 2
 stpopi 1
-loada sb40mainaddr, 0, 1
-stpushi 1
-loada lit23addr, 0, 2
-stpushi 2
-jsr :string_copy
-loada sb40mainaddr, 0, 1
+loada lit23addr, 0, 1
 intr0 6, 1, 0, 0
 intr0 7, 0, 0, 0
 loada zero, 0, 2
@@ -1043,56 +1001,52 @@ pullqw 1, 2, 0
 stpopi 2
 load okcheck, 0, 3
 pullqw 2, 3, 0
-loada okcheck, 0, 1
+neqi 2, 0, 3
+load t1check, 0, 4
+pullqw 3, 4, 0
+loada lit16, 0, 3
+load t2check, 0, 4
+pullqw 3, 4, 0
+loada t1check, 0, 1
 jmpi 1, :if_3
 jmp :else_3
 :if_3
+loada lit25addr, 0, 2
+intr0 6, 2, 0, 0
 stpushi 1
-loada sb2checkaddr, 0, 2
 stpushi 2
-loada lit25addr, 0, 3
+loada sb3checkaddr, 0, 3
 stpushi 3
+loada labelcheck, 0, 4
+stpushi 4
 jsr :string_copy
-stpopi 1
-loada sb2checkaddr, 0, 1
-intr0 6, 1, 0, 0
-stpushi 1
-loada sb3checkaddr, 0, 2
-stpushi 2
-loada labelcheck, 0, 3
-stpushi 3
-jsr :string_copy
+stpopi 2
 stpopi 1
 loada sb3checkaddr, 0, 1
 intr0 6, 1, 0, 0
 intr0 7, 0, 0, 0
 loada zero, 0, 2
-load t1check, 0, 3
+load t2check, 0, 3
 pullqw 2, 3, 0
 jmp :endif_3
 :else_3
-loada sb4checkaddr, 0, 1
-stpushi 1
-loada lit26addr, 0, 2
-stpushi 2
-jsr :string_copy
-loada sb4checkaddr, 0, 1
+loada lit26addr, 0, 1
 intr0 6, 1, 0, 0
 stpushi 1
-loada sb5checkaddr, 0, 2
+loada sb4checkaddr, 0, 2
 stpushi 2
 loada labelcheck, 0, 3
 stpushi 3
 jsr :string_copy
 stpopi 1
-loada sb5checkaddr, 0, 1
+loada sb4checkaddr, 0, 1
 intr0 6, 1, 0, 0
 intr0 7, 0, 0, 0
 loada zero, 0, 2
-load t1check, 0, 3
+load t2check, 0, 3
 pullqw 2, 3, 0
 :endif_3
-loada t1check, 0, 1
+loada t2check, 0, 1
 stpushi 1
 rts
 :l2v_socket_kind

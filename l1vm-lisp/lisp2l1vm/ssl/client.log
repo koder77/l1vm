@@ -10,14 +10,14 @@ JIT-compiler: ready!
 >> math int overflow check << >> boundscheck << >> divisioncheck << >> stackcheck <<
 machine: little endianess
 0 stack size: 4096
-0 sp top: 94923812915127
-0 sp bottom: 94923812911032
-0 sp: 94923812915127
-0 sp caller top: 94923812915127
-0 sp caller bottom: 94923812911032
+0 sp top: 94367772047100
+0 sp bottom: 94367772043005
+0 sp: 94367772047100
+0 sp caller top: 94367772047100
+0 sp caller bottom: 94367772043005
 CPU 0 ready
-codesize: 13443 , 13.128 KB
-datasize: 73160 , 71.445 KB
+codesize: 13361 , 13.048 KB
+datasize: 56669 , 55.341 KB
 ep: 16
 
 Donate at: https://ko-fi.com/P5P2Y3KP

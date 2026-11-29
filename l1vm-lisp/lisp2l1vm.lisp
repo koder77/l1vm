@@ -50,6 +50,8 @@
 (defvar *cur-fun*     nil)
 (defvar *vars*        nil)   ; alist: sym -> (bname . type)
 (defvar *used-names*  nil)   ; base names already used in current function
+(defvar *safe-name-map* nil) ; source symbol -> unique Brackets identifier
+(defvar *safe-name-used* nil); Brackets identifiers already assigned to symbols
 (defvar *temp-count*  0)
 (defvar *lit-count*   0)
 (defvar *label-count* 0)
@@ -142,6 +144,7 @@
     (when (and (symbolp name) (macro-function name))
       (fmakunbound name)))
   (setf *defined-macros* nil)
+  (setf *safe-name-map* (make-hash-table :test 'eq) *safe-name-used* nil)
   (clrhash *functions*)
   (clrhash *globals*)
   (setf *implicit-globals* nil)
@@ -181,7 +184,7 @@
 (defun op= (op name)
   (and (symbolp op) (string-equal (symbol-name op) name)))
 
-(defun safe-name (sym)
+(defun raw-safe-name (sym)
   "Turn a Common Lisp symbol name into a safe Brackets identifier."
   (let ((out nil))
     (loop for ch across (string-downcase (string sym))
@@ -192,6 +195,24 @@
                    ((char= ch #\!) (push #\b out))
                    (t (push #\_ out))))
     (coerce (nreverse out) 'string)))
+
+(defun safe-name (sym)
+  "Return a Brackets identifier unique to SYM for the current compilation.
+    Sanitization alone is not injective: FOO-BAR and FOO_BAR both become
+    FOO_BAR, which would collide as globals or function names."
+  (multiple-value-bind (name present) (gethash sym *safe-name-map*)
+    (if present
+        name
+        (let ((base (raw-safe-name sym))
+              (candidate nil)
+              (n 2))
+          (setf candidate base)
+          (loop while (member candidate *safe-name-used* :test #'string=)
+                do (setf candidate (format nil "~a~a" base n))
+                   (incf n))
+          (push candidate *safe-name-used*)
+          (setf (gethash sym *safe-name-map*) candidate)
+          candidate))))
 
 (defun normalize-type (type)
   (cond ((keywordp type) type)
@@ -247,10 +268,20 @@
   (let ((op (stack-push-opcode type)))
     (if (string= op "stpush") "" (subseq op 6))))
 
+(defun bracket-escape-string (text)
+  "Escape TEXT for a Brackets double-quoted string literal."
+  (with-output-to-string (out)
+    (loop for ch across (string text) do
+      (case ch
+        (#\" (write-string "\\\"" out))
+        (#\\ (write-string "\\\\" out))
+        (#\Newline (write-char #\Space out))
+        (t (write-char ch out))))))
+
 (defun literal-text (value type)
   (case type
     (:double (format nil "~a" (if (floatp value) value (float value))))
-    (:string (format nil "\"~a\"" (substitute #\space #\newline (string value))))
+    (:string (format nil "\"~a\"" (bracket-escape-string value)))
     (:byte   (format nil "~a" value))
     (t       (format nil "~a" value))))
 
@@ -1114,8 +1145,10 @@
     (nreverse operands))))
 
 (defun sdl-emit-call (fn operands)
-  (dolist (operand operands)
-    (emitf "    (~a ~a)" (first operand) (second operand)))
+  "Call FN with the compiled operands as arguments.
+    The combined (args... :fn !) form emits the call's register saves first
+    and the arguments last, so the callee pops the intended values.  Separate
+    explicit pushes would be buried under those register saves."
   (if operands
       (emitf "    (~{~a~^ ~} :~a !)" (mapcar #'first operands) fn)
       (emitf "    (:~a !)" fn)))
@@ -1259,7 +1292,6 @@
     (let* ((one (ensure-literal 1 :int))
            (minus1 (ensure-literal -1 :int))
            (eight (ensure-literal 8 :int))
-           (line-size (ensure-literal +file-line-size+ :int))
            (line-max (ensure-literal (1- +file-line-size+) :int))
            (nl (ensure-literal 10 :byte)))
       (setf *func-code*
@@ -1549,7 +1581,9 @@
            sdl-get-mouse-state get-gadget-box-grid get-gadget-x2y2) :int)
        ((get-gadget-string-multiline) :string)
        ((int->double) :double)
-       ((if cond progn let let* setq while) (guess-type (car (last expr))))
+       ((if)
+        (common-type (guess-type (second expr)) (guess-type (third expr))))
+       ((cond progn let let* setq while) (guess-type (car (last expr))))
        (t (or (getf (gethash (car expr) *functions*) :return) :int))))
     (t :int)))
 
@@ -1801,10 +1835,15 @@
           (dolist (f (cddr form))
             (scan-implicit-setqs f bound)))
          ((or (op= head "let") (op= head "let*"))
-          (let ((bindings (second form)))
+          (let* ((bindings (second form))
+                 (sequential (op= head "let*"))
+                 (visible (copy-list bound)))
             (dolist (b bindings)
               (when (and (consp b) (consp (cdr b)))
-                (scan-implicit-setqs (second b) bound)))
+                ;; In LET* each init form sees the preceding bindings, so a
+                ;; SETQ there is local and must not create a global.
+                (scan-implicit-setqs (second b) (if sequential visible bound))
+                (when sequential (pushnew (first b) visible))))
             (dolist (f (cddr form))
               (scan-implicit-setqs f (append (binding-symbols bindings) bound)))))
          ((op= head "do")
@@ -2015,6 +2054,8 @@
                                           "addr")
                              :string))
     ((characterp expr) (values (ensure-literal (char-code expr) :int) :int))
+    ;; Keywords are self-evaluating in Common Lisp, not variables.
+    ((keywordp expr) (compile-quoted-value expr))
     ((symbolp expr)
      (cond ((eq expr 't)   (values (ensure-literal 1 :int) :int))
            ((eq expr 'nil) (values "zero" :int))
@@ -2153,11 +2194,25 @@
                (setf result tmp))
              (dolist (rest (cdr names))
                (let ((tmp (fresh-temp rtype)))
-                 (if (and (eq op '%) (eq rtype :double))
-                     (progn
-                       (emitf "    (~a ~a :math_fmoddouble !)" result rest)
-                       (emit-call-result tmp :double))
-                     (emitf "    (~a ~a ~a ~a :=)" result op rest tmp))
+                 (cond
+                   ((and (eq op '%) (eq rtype :double))
+                    ;; Common Lisp MOD is floored, not truncated: a - b*floor(a/b).
+                    (let ((div (fresh-temp :double))
+                          (flr (fresh-temp :double)))
+                      (emitf "    (~a ~a / ~a :=)" result rest div)
+                      (emitf "    (~a :math_floordouble !)" div)
+                      (emit-call-result flr :double)
+                      (emitf "    (~a ~a * ~a :=)" flr rest tmp)
+                      (emitf "    (~a ~a - ~a :=)" result tmp tmp)))
+                   ((eq op '%)
+                    ;; L1VM's % is C remainder; L1_MOD fixes the sign.
+                    (multiple-value-setq (result rtype)
+                      (emit-support-call-values
+                       "l1_mod" (list (list result :int) (list rest :int))
+                       :int))
+                    (setf tmp result))
+                   (t
+                    (emitf "    (~a ~a ~a ~a :=)" result op rest tmp)))
                  (setf result tmp))))
          (values result rtype))))))
 
@@ -2169,6 +2224,62 @@
         ((eq op '>=) ">=d")
         ((eq op '<=) "<=d")
         (t (symbol-name op))))
+
+(defun common-type (a b)
+  "Result type of an expression that may yield either A or B."
+  (let ((ta (normalize-type a))
+        (tb (normalize-type b)))
+    (cond ((or (eq ta :double) (eq tb :double)) :double)
+          ((or (eq ta :lisp) (eq tb :lisp)) :lisp)
+          ((or (eq ta :string) (eq tb :string)) :string)
+          (t :int))))
+
+(defun typed-zero (type)
+  "A zero literal suitable for TYPE."
+  (case (normalize-type type)
+    (:double (ensure-literal 0.0 :double))
+    (:lisp   (ensure-literal +nil-value+ :int))
+    (t       (ensure-literal 0 :int))))
+
+(defun compile-condition-flag (expr)
+  "Compile EXPR into an int64 flag: 1 when EXPR is true, 0 when false."
+  (multiple-value-bind (name type) (compile-expr-nontail expr)
+    (let* ((ty (normalize-type type))
+           (flag (fresh-temp :int)))
+      (cond
+        ((eq ty :double)
+         (emitf "    ((~a ~a ~a) ~a =)"
+                name (ensure-literal 0.0 :double) (double-compare-op '!=) flag))
+        ((eq ty :lisp)
+         (emitf "    (~a ~a != ~a :=)"
+                name (ensure-literal +nil-value+ :int) flag))
+        (t
+         (emitf "    (~a zero != ~a :=)" name flag)))
+      (values flag :int))))
+
+(defun compile-false-flag (expr)
+  "Compile EXPR into an int64 flag: 1 when EXPR is false, 0 when true."
+  (let ((flag (compile-condition-flag expr))
+        (false (fresh-temp :int)))
+    (emitf "    (~a zero == ~a :=)" flag false)
+    false))
+
+(defun tag-compiled-value (name type)
+  "Box an already-compiled non-LISP value as a tagged Lisp fixnum."
+  (if (eq (normalize-type type) :lisp)
+      name
+      (let ((tmp (fresh-temp :lisp))
+            (eight (ensure-literal +tag-shift+ :int)))
+        (emitf "    (~a ~a * ~a :=)" name eight tmp)
+        tmp)))
+
+(defun compile-branch-value (expr rtype)
+  "Compile EXPR and coerce its already-emitted result to RTYPE."
+  (multiple-value-bind (v ty) (compile-expr expr)
+    (let ((ty (normalize-type ty)))
+      (cond ((eq rtype :lisp) (tag-compiled-value v ty))
+            ((eq rtype :double) (coerce-to-double v ty))
+            (t v)))))
 
 ;; Compare already-compiled values.  Keeping this separate lets chained
 ;; comparisons compile each operand exactly once.
@@ -2240,23 +2351,23 @@
       (values result :int))))
 
 (defun compile-and (args)
-  "Short-circuit AND.  Returns 0 at the first false argument, otherwise 1."
+  "Short-circuit AND.  Returns the last operand's value, or a typed zero at
+   the first false argument (matching Common Lisp AND)."
   (if (null args)
       (values (ensure-literal 1 :int) :int)
-      (let* ((res (fresh-temp :int))
+      (let* ((rtype (normalize-type (guess-type (car (last args)))))
+             (res (fresh-temp rtype))
              (end (format nil "ANDEND~a" (incf *label-count*))))
+        (emitf "    (~a ~a :=)" (typed-zero rtype) res)
         (loop for rest on args
               for arg = (car rest)
-              do (multiple-value-bind (v ty) (compile-expr arg)
-                   (declare (ignore ty))
-                   (if (null (cdr rest))
-                       (emitf "    (~a ~a :=)" v res)
-                       (let ((flag (fresh-temp :int)))
-                         (emitf "    (~a zero == ~a :=)" v flag)
-                         (emitf "    (zero ~a :=)" res)
-                         (emitf "    (~a :~a jmpi)" flag end)))))
+              do (if (cdr rest)
+                     (let ((false (compile-false-flag arg)))
+                       (emitf "    (~a :~a jmpi)" false end))
+                     (let ((v (compile-branch-value arg rtype)))
+                       (emitf "    (~a ~a :=)" v res))))
         (emitf "    (:~a)" end)
-        (values res :int))))
+        (values res rtype))))
 
 (defun compile-or (args)
   "Short-circuit OR.  Returns 1 at the first true argument, otherwise 0."
@@ -2266,50 +2377,38 @@
              (end (format nil "OREND~a" (incf *label-count*)))
              (true (ensure-literal 1 :int)))
         (dolist (arg args)
-          (multiple-value-bind (v ty) (compile-expr arg)
-            (declare (ignore ty))
-            (let ((false (fresh-temp :int))
-                  (truth (fresh-temp :int)))
-              (emitf "    (~a zero == ~a :=)" v false)
-              (emitf "    (~a zero == ~a :=)" false truth)
-              (emitf "    (~a ~a :=)" true res)
-              (emitf "    (~a :~a jmpi)" truth end)
-              (emitf "    (zero ~a :=)" res))))
+          (let ((truth (compile-condition-flag arg)))
+            (emitf "    (~a ~a :=)" true res)
+            (emitf "    (~a :~a jmpi)" truth end)
+            (emitf "    (zero ~a :=)" res)))
         (emitf "    (:~a)" end)
         (values res :int))))
 
 (defun compile-not (arg)
-  (let ((name (compile-expr arg))
+  (let ((flag (compile-condition-flag arg))
         (tmp (fresh-temp :int)))
-    (emitf "    (~a zero == ~a :=)" name tmp)
+    (emitf "    (~a zero == ~a :=)" flag tmp)
     (values tmp :int)))
 
 (defun compile-if (args)
-  (let* ((flag (compile-expr-nontail (first args)))
+  (let* ((flag (compile-condition-flag (first args)))
          (then (second args))
          (else (third args))
-         (rtype (guess-type (if else else (progn then))))
-         (res nil))
-    (setf res (fresh-temp rtype))
+         (rtype (if else
+                    (common-type (guess-type then) (guess-type else))
+                    (normalize-type (guess-type then))))
+         (res (fresh-temp rtype)))
+    (emitf "    (~a ~a :=)" (typed-zero rtype) res)
     (if else
         (progn
           (emitf "    (~a if+)" flag)
-          (let ((v (if (eq (normalize-type rtype) :lisp)
-                       (compile-tagged-arg then)
-                       (compile-expr then))))
-            (emitf "    (~a ~a :=)" v res))
+          (emitf "    (~a ~a :=)" (compile-branch-value then rtype) res)
           (emit "    (else)")
-          (let ((v (if (eq (normalize-type rtype) :lisp)
-                       (compile-tagged-arg else)
-                       (compile-expr else))))
-            (emitf "    (~a ~a :=)" v res))
+          (emitf "    (~a ~a :=)" (compile-branch-value else rtype) res)
           (emit "    (endif)"))
         (progn
           (emitf "    (~a if)" flag)
-          (let ((v (if (eq (normalize-type rtype) :lisp)
-                       (compile-tagged-arg then)
-                       (compile-expr then))))
-            (emitf "    (~a ~a :=)" v res))
+          (emitf "    (~a ~a :=)" (compile-branch-value then rtype) res)
           (emit "    (endif)")))
     (values res rtype)))
 
@@ -2470,10 +2569,8 @@
         (emitf "    (:~a)" start)
         ;; DO terminates when the test is TRUE (unlike WHILE, which exits
         ;; when its condition is false).
-        (let* ((flag (compile-expr (car finish)))
-               (test (fresh-temp :int)))
-          (emitf "    (~a ~a :=)" flag test)
-          (emitf "    (~a :~a jmpi)" test done))
+        (let ((flag (compile-condition-flag (car finish))))
+          (emitf "    (~a :~a jmpi)" flag done))
         (compile-progn body)
         ;; Compute all step forms before assigning, as CL DO requires.
         (let ((steps nil))
@@ -2496,9 +2593,7 @@
          (start (format nil "LOOP~a" n))
          (end (format nil "LOOPE~a" n)))
     (emitf "    (:~a)" start)
-    (let* ((flag (compile-expr (first args)))
-           (nf (fresh-temp :int)))
-      (emitf "    (~a zero == ~a :=)" flag nf)
+    (let ((nf (compile-false-flag (first args))))
       (emitf "    (~a :~a jmpi)" nf end))
     (compile-progn (cdr args))
     (emitf "    (:~a jmp)" start)
@@ -2593,15 +2688,20 @@
                           (when (< i (length vals))
                             (multiple-value-bind (name type)
                                 (compile-expr (nth i vals))
-                              (let* ((fn (case dir
-                                           (#\d ":print_i")
-                                           (#\f ":print_d")
-                                           (t (case type
-                                                (:string ":print_s")
-                                                (:double ":print_d")
-                                                (t ":print_i")))))
-                                     (operand (printable-string name type)))
-                                (emitf "    (~a ~a !)" operand fn)))
+                              (let ((ty (normalize-type type)))
+                                (if (eq ty :lisp)
+                                    (progn
+                                      (need-runtime-fn "l1_print")
+                                      (emitf "    (~a :l1_print !)" name))
+                                    (let* ((fn (case dir
+                                                 (#\d ":print_i")
+                                                 (#\f ":print_d")
+                                                 (t (case ty
+                                                      (:string ":print_s")
+                                                      (:double ":print_d")
+                                                      (t ":print_i")))))
+                                           (operand (printable-string name ty)))
+                                      (emitf "    (~a ~a !)" operand fn)))))
                             (incf i)))
                          (#\% (emit "    (:print_n !)"))
                          (t (emitf "    // unsupported format directive ~~~a" dir))))
@@ -2621,13 +2721,18 @@
      (values (ensure-literal (tag-sym (lisp-symbol-id datum)) :int) :lisp))
     ((stringp datum)
      (values (ensure-literal (tag-str (lisp-string-id datum)) :int) :lisp))
+    ((characterp datum)
+     ;; The runtime has no character tag; use a one-character string so a
+     ;; quoted character becomes a real Lisp value instead of NIL.
+     (values (ensure-literal (tag-str (lisp-string-id (string datum))) :int)
+             :lisp))
     ((consp datum)
      (need-runtime-fn "l1_cons")
      (multiple-value-bind (a) (compile-quoted-value (car datum))
        (multiple-value-bind (d) (compile-quoted-value (cdr datum))
          (emit-support-call-values "l1_cons"
                                    (list (list a :int) (list d :int))
-                                   :int))))
+                                   :lisp))))
     (t (values (ensure-literal +nil-value+ :int) :lisp))))
 
 (defun compile-quote (expr)
@@ -2641,6 +2746,7 @@
   (cond
     ((eq expr 'nil) (values (ensure-literal +nil-value+ :int) :lisp))
     ((eq expr 't) (compile-quoted-value 't))
+    ((keywordp expr) (compile-quoted-value expr))
     ((or (integerp expr) (floatp expr) (stringp expr) (characterp expr))
      (compile-quoted-value expr))
     ((and (consp expr) (eq (car expr) 'quote))
@@ -3214,7 +3320,9 @@
       ((op= op "or") (compile-or args))
       ((op= op "not") (compile-not (car args)))
       ((op= op "zerop") (compile-compare '== (list (car args) 0)))
-      ((or (op= op "integerp") (op= op "numberp"))
+      ((op= op "integerp")
+       (compile-type-predicate args '(:int)))
+      ((op= op "numberp")
        (compile-type-predicate args '(:int :double)))
       ((op= op "doublep") (compile-type-predicate args '(:double)))
       ((op= op "stringp") (compile-type-predicate args '(:string)))
@@ -3415,6 +3523,26 @@
              "    (endif)"
              (format nil "    (:~a)" end)
              "(funcend)" "")))
+
+    ;; Common Lisp MOD: like C remainder, but with the divisor's sign.
+    (emit-runtime
+     (list "(l1_mod func)" "    #var ~ l1_mod"
+           "    (set int64 1 a~ 0)" "    (set int64 1 b~ 0)"
+           "    (set int64 1 r~ 0)" "    (set int64 1 flag~ 0)"
+           "    (set int64 1 neg~ 0)"
+           "    (b~ stpopi)" "    (a~ stpopi)"
+           "    (a~ b~ % r~ :=)"
+           (format nil "    (r~~ ~a != flag~~ :=)" zero)
+           "    (flag~ if)"
+           (format nil "        (r~~ ~a < flag~~ :=)" zero)
+           (format nil "        (b~~ ~a < neg~~ :=)" zero)
+           "        (flag~ neg~ != flag~ :=)"
+           "        (flag~ if)"
+           "            (r~ b~ + r~ :=)"
+           "        (endif)"
+           "    (endif)"
+           "    (r~ stpushi)"
+           "(funcend)" ""))
 
     ;; eval: flat S-expression evaluator.  Arguments may be atoms or
     ;; (quote X) forms; nested calls are intentionally not evaluated.
@@ -3947,7 +4075,7 @@
     ("EQ?"            ,(dialect-symbol "eql"))
     ("NULL?"          ,(dialect-symbol "null"))
     ("PAIR?"          ,(dialect-symbol "consp"))
-    ("NUMBER?"        ,(dialect-symbol "integerp"))
+    ("NUMBER?"        ,(dialect-symbol "numberp"))
     ("INTEGER?"       ,(dialect-symbol "integerp"))
     ("DOUBLE?"        ,(dialect-symbol "doublep"))
     ("STRING?"        ,(dialect-symbol "stringp"))
