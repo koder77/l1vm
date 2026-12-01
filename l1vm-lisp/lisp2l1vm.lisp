@@ -46,6 +46,10 @@
 ;; Reuse one scratch variable per type instead of allocating a fresh temporary
 ;; whose value is never read.
 (defvar *discard-value* nil)
+;; True while compiling a form whose value is not used (a statement in a
+;; PROGN body, loop body or IF branch).  Control forms consult this to avoid
+;; materialising a result variable that would immediately be discarded.
+(defvar *result-discarded* nil)
 (defvar *call-scratch* nil)  ; type -> scratch variable, per function
 (defvar *cur-fun*     nil)
 (defvar *vars*        nil)   ; alist: sym -> (bname . type)
@@ -53,6 +57,11 @@
 (defvar *safe-name-map* nil) ; source symbol -> unique Brackets identifier
 (defvar *safe-name-used* nil); Brackets identifiers already assigned to symbols
 (defvar *temp-count*  0)
+;; Available integer comparisons in the current straight-line/loop region.
+;; Keys are (operator left-name right-name); values are result temporaries.
+;; Only comparisons of locals and literals are cached, so a function call
+;; cannot invalidate one by changing a global.
+(defvar *compare-cache* (make-hash-table :test 'equal))
 (defvar *lit-count*   0)
 (defvar *label-count* 0)
 (defvar *main-code* nil)
@@ -154,7 +163,8 @@
   (setf *function-order* nil *lambda-env* nil *local-macros* nil
         *literal-order* nil)
   (clrhash *literal-decls*)
-  (setf *lit-count* 0 *label-count* 0
+  (setf *compare-cache* (make-hash-table :test 'equal)
+        *lit-count* 0 *label-count* 0
         *lisp-symbol-count* 0 *lisp-string-count* 0
         *lisp-symbol-names* nil *lisp-string-texts* nil
         *runtime-code* nil *runtime-needed* nil *runtime-fns* nil
@@ -167,6 +177,7 @@
         *rec-cont-count* 0 *rec-cont-ids* nil
         *rec-sp-var* nil *rec-tmp-var* nil *rec-cont-var* nil
         *rec-decls* nil *tail-position* nil *rec-size-cmp-var* nil
+        *result-discarded* nil
         *rec-group-of* (make-hash-table :test 'eq)
         *rec-depth-name* (make-hash-table :test 'eq)
         *rec-depth-declared* (make-hash-table :test 'equal)
@@ -287,19 +298,25 @@
 
 (defun ensure-literal (value type)
   "Register a literal and return its Brackets global name."
-  (let* ((key (list type (if (stringp value) value (format nil "~s" value))))
-         (found (gethash key *literals*)))
-    (if found
-        found
-        (let ((name (format nil "lit~a" (incf *lit-count*))))
-          (setf (gethash key *literals*) name)
-          (setf (gethash name *literal-decls*)
-                (format nil "    (set ~a ~a ~a ~a)"
-                        (type->bracket-type type)
-                        (if (eq type :string) "s" "1")
-                        name (literal-text value type)))
-          (push name *literal-order*)
-          name))))
+  ;; MAIN always declares the int64 zero variable.  Reusing it avoids a
+  ;; separate literal declaration and makes comparisons/branches read better.
+  (if (and (eq (normalize-type type) :int)
+           (integerp value)
+           (zerop value))
+      "zero"
+      (let* ((key (list type (if (stringp value) value (format nil "~s" value))))
+             (found (gethash key *literals*)))
+        (if found
+            found
+            (let ((name (format nil "lit~a" (incf *lit-count*))))
+              (setf (gethash key *literals*) name)
+              (setf (gethash name *literal-decls*)
+                    (format nil "    (set ~a ~a ~a ~a)"
+                            (type->bracket-type type)
+                            (if (eq type :string) "s" "1")
+                            name (literal-text value type)))
+              (push name *literal-order*)
+              name)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Tagged Lisp values used by the generated runtime
@@ -1953,6 +1970,15 @@
   (multiple-value-bind (v ty) (constant-value-and-type expr)
     (when (member ty '(:int :double)) v)))
 
+(defun constant-init-text (expr)
+  "Return two values: declaration text and type for a pure numeric constant.
+   This lets local and global definitions initialize a variable directly
+   instead of declaring it with zero and emitting a separate assignment."
+  (multiple-value-bind (value type) (constant-value-and-type expr)
+    (let ((type (normalize-type type)))
+      (when (and value (member type '(:int :double)))
+        (values (literal-text value type) type)))))
+
 (defun fold-constant-expr (expr)
   "Return two values: folded value and type, or NIL when EXPR is not foldable."
   (unless (consp expr)
@@ -2077,7 +2103,8 @@
             (*discard-value* t))
         (multiple-value-setq (name type) (compile-expr f))))
     (when forms
-      (multiple-value-setq (name type) (compile-expr (car (last forms)))))
+      (let ((*discard-value* (or *result-discarded* *discard-value*)))
+        (multiple-value-setq (name type) (compile-expr (car (last forms))))))
     (values name type)))
 
 (defun compile-progn-for-return (forms rtype)
@@ -2142,6 +2169,62 @@
                        (list a)))
       args))
 
+(defun power-of-two-p (n)
+  "True for a positive integer that is an exact power of two."
+  (and (integerp n)
+       (> n 0)
+       (zerop (logand n (1- n)))))
+
+;;; Compile a tree of int64 arithmetic into one infix Brackets expression.
+;;; A leading parenthesized subexpression is avoided because the Brackets
+;;; infix reader does not accept that shape; such trees fall back to the
+;;; ordinary one-temporary-per-operation path.
+
+(defun int-arith-leaf (expr)
+  "Return an operand name when EXPR is an int64 leaf or constant, else NIL."
+  (multiple-value-bind (value type) (constant-value-and-type expr)
+    (when (and value (eq (normalize-type type) :int))
+      (return-from int-arith-leaf (ensure-literal value :int))))
+  (when (and (symbolp expr)
+             (not (member expr '(t nil)))
+             (definitely-int-expr-p expr))
+    (var-name expr)))
+
+(defun int-arith-tree (expr)
+  "Build a printable infix tree for integer EXPR, or return NIL."
+  (let ((leaf (int-arith-leaf expr)))
+    (if leaf
+        (list :leaf leaf)
+        (when (and (consp expr)
+                   (member (car expr) '(+ - * /) :test #'op=)
+                   (cdr expr)
+                   (not (and (op= (car expr) "-")
+                             (null (cdr (cdr expr))))))
+          (let ((trees (mapcar #'int-arith-tree (cdr expr))))
+            (when (every #'identity trees)
+              (let ((tree (first trees)))
+                (dolist (sub (rest trees))
+                  (setf tree (list :op (car expr) tree sub)))
+                tree)))))))
+
+(defun int-arith-infix (tree)
+  "Return TEXT and precedence for TREE, or NIL if a leading paren is needed."
+  (if (eq (first tree) :leaf)
+      (values (second tree) 4)
+      (let* ((op (second tree))
+             (prec (if (or (op= op "+") (op= op "-")) 1 2))
+             (left (third tree))
+             (right (fourth tree)))
+        (multiple-value-bind (left-text left-prec) (int-arith-infix left)
+          (when (and left-text (>= left-prec prec))
+            (multiple-value-bind (right-text right-prec) (int-arith-infix right)
+              (when right-text
+                (let ((right-text (if (<= right-prec prec)
+                                      (format nil "(~a)" right-text)
+                                      right-text)))
+                  (values (format nil "~a ~a ~a" left-text op right-text)
+                          prec)))))))))
+
 (defun compile-arith (op args)
   (cond
     ((null args)
@@ -2154,6 +2237,18 @@
          (emitf "    (~a ~a ~a ~a :=)" zero op name res)
          (values res ty))))
     (t
+     ;; Fold an entire integer arithmetic tree into one infix expression when
+     ;; all leaves are int64 values and the left edge needs no parentheses.
+     (when (and (member op '(+ - * /))
+                (>= (length args) 2))
+       (let ((tree (int-arith-tree (cons op args))))
+         (when tree
+           (multiple-value-bind (text prec) (int-arith-infix tree)
+             (declare (ignore prec))
+             (when text
+               (let ((tmp (fresh-temp :int)))
+                 (emitf "    (~a ~a :=)" text tmp)
+                 (return-from compile-arith (values tmp :int))))))))
      (setf args (flatten-arith-args op args))
      (let ((names nil) (types nil))
        (dolist (a args)
@@ -2182,7 +2277,19 @@
            (setf result (car names))
            (when (eq op '%)
              (setf *math-module-needed* t)))
-         (if (and (member op '(+ *)) (> (length names) 2))
+         (cond
+            ;; Common Lisp MOD by a positive power of two is a bitwise mask,
+            ;; including for negative operands in two's complement.
+            ((and (eq op '%)
+                  (eq rtype :int)
+                  (= (length names) 2)
+                  (integerp (second args))
+                  (power-of-two-p (second args)))
+             (let ((tmp (fresh-temp :int))
+                   (mask (ensure-literal (1- (second args)) :int)))
+               (emitf "    (~a ~a & ~a :=)" result mask tmp)
+               (setf result tmp)))
+            ((and (member op '(+ *)) (> (length names) 2))
              ;; Brackets accepts chained infix expressions; emit one line
              ;; instead of a temporary for every intermediate sum/product.
              (let ((tmp (fresh-temp rtype))
@@ -2191,7 +2298,8 @@
                                        for first = t then nil
                                        append (if first (list n) (list op n))))))
                (emitf "    (~a ~a :=)" text tmp)
-               (setf result tmp))
+               (setf result tmp)))
+            (t
              (dolist (rest (cdr names))
                (let ((tmp (fresh-temp rtype)))
                  (cond
@@ -2213,7 +2321,7 @@
                     (setf tmp result))
                    (t
                     (emitf "    (~a ~a ~a ~a :=)" result op rest tmp)))
-                 (setf result tmp))))
+                 (setf result tmp)))))
          (values result rtype))))))
 
 (defun double-compare-op (op)
@@ -2241,28 +2349,183 @@
     (:lisp   (ensure-literal +nil-value+ :int))
     (t       (ensure-literal 0 :int))))
 
+(defun compare-form-p (expr)
+  "True when EXPR is one of the comparison forms understood by COMPILE-FORM."
+  (and (consp expr)
+       (member (car expr) '(< > <= >= = /= eq eql equal) :test #'op=)))
+
+(defun canonical-compare-op (op)
+  "Map a source comparison head to the internal Brackets comparison operator."
+  (let ((name (symbol-name op)))
+    (intern (cond ((or (string= name "EQ")
+                       (string= name "EQL")
+                       (string= name "EQUAL")
+                       (string= name "="))
+                   "==")
+                  ((string= name "/=") "!=")
+                  (t name))
+            :cl2brackets)))
+
+(defun inverted-compare-op (op)
+  "Return the operator used to branch when a two-argument comparison is false."
+  (case op
+    (== '!=) (!= '==)
+    (<  '>=) (>= '<)
+    (>  '<=) (<= '>)
+    (t nil)))
+
+(defun int-typed-symbol-p (sym)
+  "True when SYM is a known variable whose Brackets storage is int64."
+  (let ((v (lookup-var sym)))
+    (cond (v (eq (normalize-type (cdr v)) :int))
+          ((gethash sym *globals*)
+           (eq (normalize-type (cdr (gethash sym *globals*))) :int))
+          (t nil))))
+
+(defun definitely-int-expr-p (expr)
+  "Conservatively true when EXPR definitely produces an int64 value.
+   Zero-test branching may use the raw value only in this case; doubles and
+   tagged Lisp values need their normal truth tests."
+  (cond
+    ((integerp expr) t)
+    ((eq expr 't) t)
+    ((eq expr 'nil) t)
+    ((symbolp expr) (int-typed-symbol-p expr))
+    ((consp expr)
+     (let ((op (car expr))
+           (args (cdr expr)))
+       (cond
+         ((member op '(+ - * / % mod 1+ 1- max min abs) :test #'op=)
+          (every #'definitely-int-expr-p args))
+         ((member op '(< > <= >= = /= eq eql equal not zerop evenp oddp
+                         null consp)
+                  :test #'op=)
+          t)
+         ((member op '(and or) :test #'op=)
+          (every #'definitely-int-expr-p args))
+         ((and (symbolp op) (gethash op *functions*))
+          (eq (normalize-type (getf (gethash op *functions*) :return)) :int))
+         (t nil))))
+    (t nil)))
+
+(defun zero-test-inner (expr)
+  "When EXPR asks whether an integer value is zero, return that value.
+   The caller can then branch on the raw value with the branches swapped."
+  (when (consp expr)
+    (let ((op (car expr))
+          (args (cdr expr)))
+      (cond
+        ((and (member op '(= eq eql equal) :test #'op=)
+              (= (length args) 2))
+         (cond ((and (integerp (second args)) (zerop (second args)))
+                (first args))
+               ((and (integerp (first args)) (zerop (first args)))
+                (second args))
+               (t nil)))
+        ((and (op= op "zerop") (= (length args) 1))
+         (first args))
+        ((and (op= op "not") (= (length args) 1))
+         (first args))
+        (t nil)))))
+
+;;; Available-comparison cache.  A comparison of local variables or literals
+;;; is a pure expression: if its operands have not been assigned since an
+;;; earlier evaluation, the earlier result can be reused.  This is especially
+;;; useful for loop-invariant tests such as (IND == MAX) inside a loop.
+
+(defun local-bracket-name-p (name)
+  "True when NAME is the Brackets name of a currently visible local."
+  (some (lambda (entry)
+          (string= name (car (cdr entry))))
+        *vars*))
+
+(defun compare-cacheable-name-p (name)
+  "True for operands whose value cannot change through a function call.
+   Globals are excluded because ordinary calls may assign them."
+  (or (string= name "zero")
+      (gethash name *literal-decls*)
+      (local-bracket-name-p name)))
+
+(defun compare-cache-key (op a b)
+  "Canonical key for an integer comparison of A and B."
+  (if (member op '(== !=) :test #'eq)
+      (if (string< a b)
+          (list op a b)
+          (list op b a))
+      (list op a b)))
+
+(defun forget-compare-cache-variable (name)
+  "Drop cached comparisons that depend on the variable NAME."
+  (let (doomed)
+    (maphash (lambda (key value)
+               (declare (ignore value))
+               (when (or (string= name (second key))
+                         (string= name (third key)))
+                 (push key doomed)))
+             *compare-cache*)
+    (dolist (key doomed)
+      (remhash key *compare-cache*))))
+
+(defun copy-compare-cache (table)
+  "Return an independent copy of a comparison cache."
+  (let ((copy (make-hash-table :test 'equal)))
+    (maphash (lambda (key value)
+               (setf (gethash key copy) value))
+             table)
+    copy))
+
+(defun compare-cache-intersection (a b)
+  "Keep entries available with the same result on both control-flow paths."
+  (let ((result (make-hash-table :test 'equal)))
+    (maphash (lambda (key value)
+               (let ((other (gethash key b)))
+                 (when (and other (string= value other))
+                   (setf (gethash key result) value))))
+             a)
+    result))
+
 (defun compile-condition-flag (expr)
   "Compile EXPR into an int64 flag: 1 when EXPR is true, 0 when false."
-  (multiple-value-bind (name type) (compile-expr-nontail expr)
-    (let* ((ty (normalize-type type))
-           (flag (fresh-temp :int)))
-      (cond
-        ((eq ty :double)
-         (emitf "    ((~a ~a ~a) ~a =)"
-                name (ensure-literal 0.0 :double) (double-compare-op '!=) flag))
-        ((eq ty :lisp)
-         (emitf "    (~a ~a != ~a :=)"
-                name (ensure-literal +nil-value+ :int) flag))
-        (t
-         (emitf "    (~a zero != ~a :=)" name flag)))
-      (values flag :int))))
+  ;; A comparison already produces exactly 0 or 1, so do not wrap it in a
+  ;; second `!= zero` test.
+  (if (compare-form-p expr)
+      (compile-compare (canonical-compare-op (car expr)) (cdr expr))
+      (multiple-value-bind (name type) (compile-expr-nontail expr)
+        (let* ((ty (normalize-type type))
+               (flag (fresh-temp :int)))
+          (cond
+            ((eq ty :double)
+             (emitf "    ((~a ~a ~a) ~a =)"
+                    name (ensure-literal 0.0 :double) (double-compare-op '!=) flag))
+            ((eq ty :lisp)
+             (emitf "    (~a ~a != ~a :=)"
+                    name (ensure-literal +nil-value+ :int) flag))
+            (t
+             (emitf "    (~a zero != ~a :=)" name flag)))
+          (values flag :int)))))
 
 (defun compile-false-flag (expr)
   "Compile EXPR into an int64 flag: 1 when EXPR is false, 0 when true."
-  (let ((flag (compile-condition-flag expr))
-        (false (fresh-temp :int)))
-    (emitf "    (~a zero == ~a :=)" flag false)
-    false))
+  ;; A zero test can use the tested integer itself as the false flag.  For
+  ;; (while (= x 0) ...) the loop exits exactly when x is nonzero, so the
+  ;; comparison and its temporary disappear.
+  (let ((inner (zero-test-inner expr)))
+    (if (and inner (definitely-int-expr-p inner))
+        (values (compile-expr-nontail inner) :int)
+        ;; For a simple two-operand comparison the inverse comparison is the
+        ;; false flag directly, avoiding a boolean temporary and a negation.
+        (let ((inverse (and (compare-form-p expr)
+                            (= (length (cdr expr)) 2)
+                            (inverted-compare-op (canonical-compare-op (car expr))))))
+          (if inverse
+              (multiple-value-bind (flag type)
+                  (compile-compare inverse (cdr expr))
+                (declare (ignore type))
+                (values flag :int))
+              (let ((flag (compile-condition-flag expr))
+                    (false (fresh-temp :int)))
+                (emitf "    (~a zero == ~a :=)" flag false)
+                false))))))
 
 (defun tag-compiled-value (name type)
   "Box an already-compiled non-LISP value as a tagged Lisp fixnum."
@@ -2334,21 +2597,43 @@
                         args)))
     (when (< (length values) 2)
       (error "~a expects at least two arguments" op))
-    (let ((result nil))
-      (loop for rest on values
-            for left = (first rest)
-            for right = (second rest)
-            while right
-            do (multiple-value-bind (v ty)
-                   (compare-values op (first left) (second left)
-                                   (first right) (second right))
-                 (declare (ignore ty))
-                 (if result
-                     (let ((combined (fresh-temp :int)))
-                       (emitf "    (~a ~a && ~a :=)" result v combined)
-                       (setf result combined))
-                     (setf result v))))
-      (values result :int))))
+    (if (= (length values) 2)
+        ;; Reuse an earlier result when both operands are locals/literals that
+        ;; have not been assigned since that evaluation.
+        (let* ((left (first values))
+               (right (second values))
+               (a (first left))
+               (b (first right))
+               (ta (second left))
+               (tb (second right))
+               (key (when (and (eq (normalize-type ta) :int)
+                               (eq (normalize-type tb) :int)
+                               (compare-cacheable-name-p a)
+                               (compare-cacheable-name-p b))
+                      (compare-cache-key op a b)))
+               (cached (and key (gethash key *compare-cache*))))
+          (if cached
+              (values cached :int)
+              (multiple-value-bind (v ty)
+                  (compare-values op a ta b tb)
+                (when key
+                  (setf (gethash key *compare-cache*) v))
+                (values v ty))))
+        (let ((result nil))
+          (loop for rest on values
+                for left = (first rest)
+                for right = (second rest)
+                while right
+                do (multiple-value-bind (v ty)
+                       (compare-values op (first left) (second left)
+                                       (first right) (second right))
+                     (declare (ignore ty))
+                     (if result
+                         (let ((combined (fresh-temp :int)))
+                           (emitf "    (~a ~a && ~a :=)" result v combined)
+                           (setf result combined))
+                         (setf result v))))
+          (values result :int)))))
 
 (defun compile-and (args)
   "Short-circuit AND.  Returns the last operand's value, or a typed zero at
@@ -2391,26 +2676,76 @@
     (values tmp :int)))
 
 (defun compile-if (args)
-  (let* ((flag (compile-condition-flag (first args)))
-         (then (second args))
+  (let* ((then (second args))
          (else (third args))
-         (rtype (if else
-                    (common-type (guess-type then) (guess-type else))
-                    (normalize-type (guess-type then))))
-         (res (fresh-temp rtype)))
-    (emitf "    (~a ~a :=)" (typed-zero rtype) res)
-    (if else
-        (progn
-          (emitf "    (~a if+)" flag)
-          (emitf "    (~a ~a :=)" (compile-branch-value then rtype) res)
-          (emit "    (else)")
-          (emitf "    (~a ~a :=)" (compile-branch-value else rtype) res)
-          (emit "    (endif)"))
-        (progn
-          (emitf "    (~a if)" flag)
-          (emitf "    (~a ~a :=)" (compile-branch-value then rtype) res)
-          (emit "    (endif)")))
-    (values res rtype)))
+         (inner (zero-test-inner (first args)))
+         (raw (and inner (definitely-int-expr-p inner)))
+         (flag (if raw
+                   (compile-expr-nontail inner)
+                   (compile-condition-flag (first args))))
+         (after-test (copy-compare-cache *compare-cache*))
+         (then-cache nil)
+         (else-cache nil))
+    ;; A zero test is true when the tested integer is zero.  Branching on the
+    ;; raw integer with the branches exchanged removes the comparison and its
+    ;; boolean temporary.
+    (when raw
+      (rotatef then else))
+    (labels ((compile-statement (form)
+             ;; A branch used as a statement does not need a result slot.
+             (let ((*discard-value* t)
+                   (*tail-position* nil))
+               (compile-expr form)))
+           (compile-value (form rtype)
+             (compile-branch-value form rtype))
+           (run-statement (form)
+             (let ((*compare-cache* (copy-compare-cache after-test)))
+               (compile-statement form)
+               *compare-cache*))
+           (run-value (form rtype res)
+             (let ((*compare-cache* (copy-compare-cache after-test)))
+               (emitf "    (~a ~a :=)" (compile-value form rtype) res)
+               *compare-cache*)))
+      (if *result-discarded*
+          (progn
+            (if else
+                (progn
+                  (emitf "    (~a if+)" flag)
+                  (setf then-cache (run-statement then))
+                  (emit "    (else)")
+                  (setf else-cache (run-statement else))
+                  (emit "    (endif)"))
+                (progn
+                  (emitf "    (~a if)" flag)
+                  (setf then-cache (run-statement then))
+                  (emit "    (endif)")
+                  (setf else-cache (copy-compare-cache after-test))))
+            ;; Keep only comparisons available on both paths.  The test itself
+            ;; is before the branch, so it survives when neither path assigns
+            ;; one of its operands.
+            (setf *compare-cache*
+                  (compare-cache-intersection then-cache else-cache))
+            (values "zero" :int))
+          (let* ((rtype (if else
+                            (common-type (guess-type then) (guess-type else))
+                            (normalize-type (guess-type then))))
+                 (res (fresh-temp rtype)))
+            (emitf "    (~a ~a :=)" (typed-zero rtype) res)
+            (if else
+                (progn
+                  (emitf "    (~a if+)" flag)
+                  (setf then-cache (run-value then rtype res))
+                  (emit "    (else)")
+                  (setf else-cache (run-value else rtype res))
+                  (emit "    (endif)"))
+                (progn
+                  (emitf "    (~a if)" flag)
+                  (setf then-cache (run-value then rtype res))
+                  (emit "    (endif)")
+                  (setf else-cache (copy-compare-cache after-test))))
+            (setf *compare-cache*
+                  (compare-cache-intersection then-cache else-cache))
+            (values res rtype))))))
 
 (defun cond->if (clauses)
   (cond ((null clauses) nil)
@@ -2466,23 +2801,36 @@
                    (push (cons (car b) (second b)) *lambda-env*))
                   (t
                    (let* ((sym (car b)) (init (second b)))
-                     (multiple-value-bind (name type) (compile-expr-nontail init)
-                       (let ((bv (bind-variable sym type nil)))
-                         (emitf "    (~a ~a :=)" name bv)))))))
+                     (multiple-value-bind (text type) (constant-init-text init)
+                       (if text
+                           (bind-variable sym type text)
+                           (multiple-value-bind (name type)
+                               (compile-expr-nontail init)
+                             (let ((bv (bind-variable sym type nil)))
+                               (emitf "    (~a ~a :=)" name bv)))))))))
           (let ((inits nil))
             (dolist (b bindings)
-              (if (and (consp b) (lambda-form-p (second b)))
-                  (push (list "zero" :int (second b)) inits)
-                  (multiple-value-bind (n ty)
-                      (if (symbolp b) (values "zero" :int)
-                          (compile-expr-nontail (second b)))
-                    (push (list n ty nil) inits))))
+              (cond
+                ((and (consp b) (lambda-form-p (second b)))
+                 (push (list "zero" :int (second b) nil) inits))
+                ((symbolp b)
+                 (push (list "zero" :int nil "0") inits))
+                (t
+                 (let ((text nil) (type nil))
+                   (multiple-value-setq (text type)
+                     (constant-init-text (second b)))
+                   (if text
+                       (push (list "zero" type nil text) inits)
+                       (multiple-value-bind (n ty)
+                           (compile-expr-nontail (second b))
+                         (push (list n ty nil nil) inits)))))))
             (setf inits (reverse inits))
             (loop for b in bindings
                   for iv in inits
                   do (let ((sym (if (symbolp b) b (car b))))
-                       (let ((bv (bind-variable sym (cadr iv) nil)))
-                         (emitf "    (~a ~a :=)" (car iv) bv))
+                       (let ((bv (bind-variable sym (cadr iv) (fourth iv))))
+                         (unless (fourth iv)
+                           (emitf "    (~a ~a :=)" (car iv) bv)))
                        (when (third iv)
                          (push (cons sym (third iv)) *lambda-env*))))))
       (compile-progn body))))
@@ -2498,6 +2846,7 @@
                           (not (gethash sym *globals*)))
                  (register-implicit-global sym vtype))
                (let ((target (var-name sym)))
+                 (forget-compare-cache-variable target)
                  (emitf "    (~a ~a :=)" v target)
                  (setf name target type (var-type sym)))))
     (values name type)))
@@ -2521,6 +2870,7 @@
             (compile-expr delta))
       (when (and (eq (normalize-type ty) :int) (eq vty :double))
         (error "INCF/DECF: double delta for an integer variable"))
+      (forget-compare-cache-variable target)
       (emitf "    (~a ~a ~a ~a :=)" target (if increment '+ '-) v target)
       (values target ty))))
 
@@ -2569,9 +2919,13 @@
         (emitf "    (:~a)" start)
         ;; DO terminates when the test is TRUE (unlike WHILE, which exits
         ;; when its condition is false).
-        (let ((flag (compile-condition-flag (car finish))))
-          (emitf "    (~a :~a jmpi)" flag done))
-        (compile-progn body)
+        (let ((*discard-value* nil)
+              (*tail-position* nil))
+          (let ((flag (compile-condition-flag (car finish))))
+            (emitf "    (~a :~a jmpi)" flag done)))
+        (let ((*discard-value* t)
+              (*tail-position* nil))
+          (compile-progn body))
         ;; Compute all step forms before assigning, as CL DO requires.
         (let ((steps nil))
           (dolist (spec specs)
@@ -2580,9 +2934,13 @@
                 (declare (ignore ty))
                 (push (list (first spec) v) steps))))
           (dolist (s (reverse steps))
+            (forget-compare-cache-variable (var-name (first s)))
             (emitf "    (~a ~a :=)" (second s) (var-name (first s)))))
         (emitf "    (:~a jmp)" start)
         (emitf "    (:~a)" done)
+        ;; DO may exit before its body runs, so body-only comparisons are not
+        ;; guaranteed to be available here.
+        (clrhash *compare-cache*)
         (let ((res "zero") (rtype :int))
           (dolist (f (cdr finish))
             (multiple-value-setq (res rtype) (compile-expr f)))
@@ -2591,13 +2949,28 @@
 (defun compile-while (args)
   (let* ((n (incf *label-count*))
          (start (format nil "LOOP~a" n))
-         (end (format nil "LOOPE~a" n)))
+         (end (format nil "LOOPE~a" n))
+         (before (copy-compare-cache *compare-cache*)))
     (emitf "    (:~a)" start)
-    (let ((nf (compile-false-flag (first args))))
+    (let ((nf (let ((*discard-value* nil)
+                    (*tail-position* nil))
+                (compile-false-flag (first args)))))
       (emitf "    (~a :~a jmpi)" nf end))
-    (compile-progn (cdr args))
+    (let ((*discard-value* t)
+          (*tail-position* nil))
+      (compile-progn (cdr args)))
     (emitf "    (:~a jmp)" start)
     (emitf "    (:~a)" end)
+    ;; A comparison computed only in the body may not have run when the loop
+    ;; exits before its first iteration.  Keep only pre-loop entries that kept
+    ;; both their key and their original temporary.
+    (let ((final (make-hash-table :test 'equal)))
+      (maphash (lambda (key value)
+                 (let ((old (gethash key before)))
+                   (when (and old (string= value old))
+                     (setf (gethash key final) value))))
+               *compare-cache*)
+      (setf *compare-cache* final))
     (values "zero" :int)))
 
 (defun compile-dotimes (args)
@@ -2613,9 +2986,12 @@
         (emitf "    (zero ~a :=)" bv)
         (emit "    (for-loop)")
         (emitf "    (((~a ~a <) ~a =) ~a for)" bv cnt flag flag)
-        (compile-progn body)
+        (let ((*discard-value* t)
+              (*tail-position* nil))
+          (compile-progn body))
         (emitf "    (~a + ~a ~a :=)" bv one bv)
-        (emit "    (next)")))
+        (emit "    (next)")
+        (clrhash *compare-cache*)))
     (values "zero" :int)))
 
 (defun compile-loop (args)
@@ -2641,9 +3017,12 @@
         (emitf "    (~a ~a :=)" start bv)
         (emit "    (for-loop)")
         (emitf "    (((~a ~a <=) ~a =) ~a for)" bv end flag flag)
-        (compile-progn body)
+        (let ((*discard-value* t)
+              (*tail-position* nil))
+          (compile-progn body))
         (emitf "    (~a + ~a ~a :=)" bv one bv)
-        (emit "    (next)")))
+        (emit "    (next)")
+        (clrhash *compare-cache*)))
     (values "zero" :int)))
 
 (defun compile-print (args newline)
@@ -3264,6 +3643,7 @@
     ;; subform directly.  Everything else consumes its operands, so a self
     ;; call there must use the ordinary frame-saving path.
     (let ((*discard-value* nil)
+          (*result-discarded* discard)
           (*tail-position*
             (and *tail-position*
                  (or (and (consp op) (lambda-form-p op))
@@ -3352,12 +3732,19 @@
              (setf flag nf)))
          (values flag :int)))
       ((op= op "if") (compile-if args))
-      ((op= op "cond") (compile-expr (cond->if args)))
+      ((op= op "cond")
+       (let ((expanded (cond->if args)))
+         (cond ((null expanded) (values "zero" :int))
+               ((and (consp expanded) (eq (car expanded) 'if))
+                (compile-if (cdr expanded)))
+               ((and (consp expanded) (eq (car expanded) 'progn))
+                (compile-progn (cdr expanded)))
+               (t (compile-expr expanded)))))
       ((op= op "when")
-       (compile-expr (list 'if (car args) (cons 'progn (cdr args)))))
+       (compile-if (list (car args) (cons 'progn (cdr args)))))
       ((op= op "unless")
-       (compile-expr (list 'if (list 'not (car args))
-                           (cons 'progn (cdr args)))))
+       (compile-if (list (list 'not (car args))
+                         (cons 'progn (cdr args)))))
       ((op= op "progn") (compile-progn args))
       ((op= op "let") (compile-let args nil))
       ((op= op "let*") (compile-let args t))
@@ -3369,7 +3756,18 @@
       ((op= op "dotimes") (compile-dotimes args))
       ((op= op "do") (compile-do args))
       ((op= op "loop") (compile-loop args))
-      ((op= op "case") (compile-expr (case->cond args)))
+      ((op= op "case")
+       (let ((expanded (case->cond args)))
+         (cond ((null expanded) (values "zero" :int))
+               ((and (consp expanded) (eq (car expanded) 'cond))
+                (let ((if-form (cond->if (cdr expanded))))
+                  (cond ((null if-form) (values "zero" :int))
+                        ((and (consp if-form) (eq (car if-form) 'if))
+                         (compile-if (cdr if-form)))
+                        ((and (consp if-form) (eq (car if-form) 'progn))
+                         (compile-progn (cdr if-form)))
+                        (t (compile-expr if-form)))))
+               (t (compile-expr expanded)))))
       ((op= op "quote") (compile-quote (car args)))
       ((op= op "cons") (compile-cons args))
       ((op= op "list") (compile-list args))
@@ -3947,6 +4345,7 @@
          (*local-macros* nil)
          (*used-names* nil)
          (*temp-count* 0)
+         (*compare-cache* (make-hash-table :test 'equal))
          (*call-scratch* (make-hash-table))
          (*discard-value* nil)
          (*current-recursive* (and recursive name))
@@ -4041,14 +4440,20 @@
     ((and (consp form) (member (car form) '(defvar defparameter defconstant)))
      (let* ((name (second form))
             (g (gethash name *globals*))
-            (v (compile-expr (third form))))
-       ;; Declare with a constant zero, then assign at run time: Brackets
-       ;; initializers cannot reliably reference another variable (e.g. an
-       ;; address such as litNaddr) at declaration time.
-       (emitf "    (set ~a 1 ~a 0)"
-              (storage-type (cdr g))
-              (car g))
-       (emitf "    (~a ~a :=)" v (car g))))
+            (type (normalize-type (cdr g))))
+       (multiple-value-bind (text init-type) (constant-init-text (third form))
+         (if (and text (eq (normalize-type init-type) type))
+             ;; Numeric constants can initialize the declaration directly.
+             (emitf "    (set ~a 1 ~a ~a)"
+                    (storage-type type) (car g) text)
+             ;; Other initializers still need the two-step form: Brackets
+             ;; initializers cannot reliably reference another variable (e.g.
+             ;; an address such as litNaddr) at declaration time.
+             (let ((v (compile-expr (third form))))
+               (emitf "    (set ~a 1 ~a 0)"
+                      (storage-type type)
+                      (car g))
+               (emitf "    (~a ~a :=)" v (car g)))))))
     (t (compile-expr form))))
 
 ;;; ---------------------------------------------------------------------------
@@ -4736,6 +5141,7 @@
     ;; Compile main.
     (let ((*vars* nil) (*lambda-env* nil) (*local-macros* nil)
           (*used-names* nil) (*temp-count* 0) (*out* nil)
+          (*compare-cache* (make-hash-table :test 'equal))
           (*call-scratch* (make-hash-table))
           ;; MAIN never returns a value: even its last form's result is
           ;; discarded before :exit.
