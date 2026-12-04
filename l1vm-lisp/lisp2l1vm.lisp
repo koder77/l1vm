@@ -1780,6 +1780,12 @@
    parameters and string returns are valid; there is nothing to reject here."
   nil)
 
+(defun normalize-defun-body (body)
+  "Strip an optional leading docstring (CL allows (defun f (x) \"doc\" ...))."
+  (if (and (consp body) (stringp (car body)) (cdr body))
+      (cdr body)
+      body))
+
 (defun scan-top-level (forms)
   (dolist (form forms)
     (setf *current-source-line* (form-line form))
@@ -1787,7 +1793,7 @@
       ((and (consp form) (eq (car form) 'defun))
        (let* ((name (second form))
               (params (third form))
-              (body (cdddr form))
+              (body (normalize-defun-body (cdddr form)))
               (decls (parse-declarations body)))
          (pushnew name *function-order*)
          (setf (gethash name *functions*)
@@ -1799,9 +1805,14 @@
                      :line *current-source-line*
                      :body body))))
       ((and (consp form) (member (car form) '(defvar defparameter defconstant)))
-       (let* ((name (second form)) (init (third form)))
+       (let* ((name (second form))
+              (init (if (cddr form) (third form) 0))
+              (gtype (cond
+                       ((cddr form) (guess-type init))
+                       ((member (car form) '(defvar defparameter)) :int)
+                       (t :int))))
          (setf (gethash name *globals*)
-               (cons (safe-name name) (guess-type init))))))))
+               (cons (safe-name name) gtype)))))))
 
 ;;; A SETQ to a symbol that is neither a local binding nor a declared global
 ;;; creates an implicit global.  This is what lets source such as
@@ -2097,15 +2108,16 @@
 
 (defun compile-progn (forms)
   "Only the final form is in tail position."
-  (let ((name "zero") (type :int))
-    (dolist (f (butlast forms))
-      (let ((*tail-position* nil)
-            (*discard-value* t))
-        (multiple-value-setq (name type) (compile-expr f))))
-    (when forms
-      (let ((*discard-value* (or *result-discarded* *discard-value*)))
-        (multiple-value-setq (name type) (compile-expr (car (last forms))))))
-    (values name type)))
+  (let ((forms (remove-if (lambda (f) (and (consp f) (eq (car f) 'declare))) forms)))
+    (let ((name "zero") (type :int))
+      (dolist (f (butlast forms))
+        (let ((*tail-position* nil)
+              (*discard-value* t))
+          (multiple-value-setq (name type) (compile-expr f))))
+      (when forms
+        (let ((*discard-value* (or *result-discarded* *discard-value*)))
+          (multiple-value-setq (name type) (compile-expr (car (last forms))))))
+      (values name type))))
 
 (defun compile-progn-for-return (forms rtype)
   "Compile a function body, boxing a Lisp-valued final form when needed."
@@ -3754,6 +3766,41 @@
       ((op= op "decf") (compile-incf args nil))
       ((or (op= op "while") (op= op "loop-while")) (compile-while args))
       ((op= op "dotimes") (compile-dotimes args))
+      ((op= op "dolist")
+       (let* ((spec (first args))
+              (var (first spec))
+              (list-expr (second spec))
+              (result-form (third spec))
+              (body (cdr args)))
+         (need-runtime-fn "l1_consp")
+         (need-runtime-fn "l1_car")
+         (need-runtime-fn "l1_cdr")
+         (multiple-value-bind (src stype) (compile-tagged-arg list-expr)
+           (declare (ignore stype))
+           (let* ((cursor (fresh-temp :lisp))
+                  (n (incf *label-count*))
+                  (start (format nil "DOLIST~a" n)))
+             (emitf "    (~a ~a :=)" src cursor)
+             (let ((*vars* *vars*)
+                   (*lambda-env* *lambda-env*))
+               (let ((bv (bind-variable var :lisp nil)))
+                 (emitf "    (zero ~a :=)" bv)
+                 (emitf "    (:~a)" start)
+                 (let ((flag (emit-support-call-values "l1_consp" (list (list cursor :lisp)) :int)))
+                   (emitf "    (~a if+)" flag))
+                 (let ((cell (emit-support-call-values "l1_car" (list (list cursor :lisp)) :lisp)))
+                   (emitf "    (~a ~a :=)" cell bv))
+                 (let ((*discard-value* t) (*tail-position* nil))
+                   (compile-progn body))
+                 (let ((newcur (emit-support-call-values "l1_cdr" (list (list cursor :lisp)) :lisp)))
+                   (emitf "    (~a ~a :=)" newcur cursor))
+                 (emitf "    (:~a jmp)" start)
+                 (emit "    (else)")
+                 (emit "    (endif)")
+                 (clrhash *compare-cache*)
+                 (if result-form
+                     (compile-expr result-form)
+                     (values "zero" :int))))))))
       ((op= op "do") (compile-do args))
       ((op= op "loop") (compile-loop args))
       ((op= op "case")
@@ -3773,8 +3820,42 @@
       ((op= op "list") (compile-list args))
       ((or (op= op "car") (op= op "first")) (compile-unary-runtime "l1_car" args))
       ((or (op= op "cdr") (op= op "rest")) (compile-unary-runtime "l1_cdr" args))
-      ((op= op "null") (compile-unary-runtime "l1_null" args :int t))
+      ((op= op "second") (compile-expr (list 'car (list 'cdr (car args)))))
+      ((op= op "third")  (compile-expr (list 'car (list 'cdr (list 'cdr (car args))))))
+      ((op= op "fourth") (compile-expr (list 'car (list 'cdr (list 'cdr (list 'cdr (car args)))))))
+      ((op= op "cadr")   (compile-expr (list 'car (list 'cdr (car args)))))
+      ((op= op "caddr")  (compile-expr (list 'car (list 'cdr (list 'cdr (car args))))))
+      ((op= op "cddr")   (compile-expr (list 'cdr (list 'cdr (car args)))))
+      ((op= op "cdar")   (compile-expr (list 'cdr (list 'car (car args)))))
+      ((op= op "caar")   (compile-expr (list 'car (list 'car (car args)))))
+      ((op= op "cadar")  (compile-expr (list 'car (list 'cdr (list 'car (car args))))))
+      ((op= op "cddar")  (compile-expr (list 'cdr (list 'cdr (list 'car (car args))))))
+      ((op= op "cadddr") (compile-expr (list 'car (list 'cdr (list 'cdr (list 'cdr (car args)))))))
+      ((or (op= op "null") (op= op "endp")) (compile-unary-runtime "l1_null" args :int t))
       ((or (op= op "consp") (op= op "pairp")) (compile-unary-runtime "l1_consp" args :int t))
+      ((op= op "atom")
+       (let ((flag (compile-unary-runtime "l1_consp" args :int t)))
+         (let ((nf (fresh-temp :int)))
+           (emitf "    (~a zero == ~a :=)" flag nf)
+           (values nf :int))))
+      ((op= op "listp")
+       ;; listp: true for NIL or cons.
+       (multiple-value-bind (v ty) (compile-tagged-arg (car args))
+         (declare (ignore ty))
+         (need-runtime-fn "l1_null")
+         (need-runtime-fn "l1_consp")
+         (let ((isnull (emit-support-call-values "l1_null" (list (list v :lisp)) :int))
+               (iscons (emit-support-call-values "l1_consp" (list (list v :lisp)) :int))
+               (res (fresh-temp :int)))
+           (emitf "    (~a ~a + ~a :=)" isnull iscons res)
+           ;; res is 0,1, or 2 (shouldn't be 2) - normalize to 0/1
+           (let ((flag (fresh-temp :int)))
+             (emitf "    (~a zero != ~a :=)" res flag)
+             (values flag :int)))))
+      ((op= op "plusp")
+       (compile-compare '> (list (car args) 0)))
+      ((op= op "minusp")
+       (compile-compare '< (list (car args) 0)))
       ((or (op= op "print-lisp") (op= op "printl")) (compile-print-lisp args))
       ((op= op "eval") (compile-eval args))
       ((op= op "funcall") (compile-funcall args))
@@ -4441,19 +4522,22 @@
      (let* ((name (second form))
             (g (gethash name *globals*))
             (type (normalize-type (cdr g))))
-       (multiple-value-bind (text init-type) (constant-init-text (third form))
-         (if (and text (eq (normalize-type init-type) type))
-             ;; Numeric constants can initialize the declaration directly.
-             (emitf "    (set ~a 1 ~a ~a)"
-                    (storage-type type) (car g) text)
-             ;; Other initializers still need the two-step form: Brackets
-             ;; initializers cannot reliably reference another variable (e.g.
-             ;; an address such as litNaddr) at declaration time.
-             (let ((v (compile-expr (third form))))
-               (emitf "    (set ~a 1 ~a 0)"
-                      (storage-type type)
-                      (car g))
-               (emitf "    (~a ~a :=)" v (car g)))))))
+       (if (null (cddr form))
+           ;; (defvar name) with no initial value: default to 0 / NIL.
+           (emitf "    (set ~a 1 ~a 0)" (storage-type type) (car g))
+           (multiple-value-bind (text init-type) (constant-init-text (third form))
+             (if (and text (eq (normalize-type init-type) type))
+                 ;; Numeric constants can initialize the declaration directly.
+                 (emitf "    (set ~a 1 ~a ~a)"
+                        (storage-type type) (car g) text)
+                 ;; Other initializers still need the two-step form: Brackets
+                 ;; initializers cannot reliably reference another variable (e.g.
+                 ;; an address such as litNaddr) at declaration time.
+                 (let ((v (compile-expr (third form))))
+                   (emitf "    (set ~a 1 ~a 0)"
+                          (storage-type type)
+                          (car g))
+                   (emitf "    (~a ~a :=)" v (car g))))))))
     (t (compile-expr form))))
 
 ;;; ---------------------------------------------------------------------------
@@ -5102,11 +5186,27 @@
                         (concatenate 'string name "addr") lines)))
           (format stream "~a~%" decl-line))))))
 
+(defun flatten-top-level-forms (forms)
+  "Flatten top-level PROGN/BEGIN forms so their contents are compiled as
+   top-level forms (needed for CLISP-style wrapping and for BEGIN)."
+  (let ((out nil))
+    (labels ((walk (f)
+               (cond
+                 ((and (consp f) (op= (car f) "progn"))
+                  (dolist (sub (cdr f)) (walk sub)))
+                 ((and (consp f) (op= (car f) "begin"))
+                  (dolist (sub (cdr f)) (walk sub)))
+                 (t (push f out)))))
+      (dolist (f forms) (walk f)))
+    (nreverse out)))
+
 (defun compile-source (forms stream)
   ;; Bind *PACKAGE* for the whole compilation: source symbols, macro
   ;; definitions, and printed quoted data all use the same package.
   (let ((*package* *user-package*))
     (reset-state)
+    ;; Flatten top-level PROGN/BEGIN so wrapped defuns/defvars are visible.
+    (setf forms (flatten-top-level-forms forms))
     ;; Translate form by form so each translated form keeps its source line.
     (let ((translated nil)
           (translated-lines nil))
@@ -5117,6 +5217,8 @@
       (setf forms (nreverse translated))
       (loop for f in forms for l in (nreverse translated-lines)
             do (remember-form-line f l)))
+    ;; A second flatten catches PROGN introduced by translation (e.g. BEGIN).
+    (setf forms (flatten-top-level-forms forms))
     (ensure-fixed-symbols)
     ;; DEFMACRO is evaluated by the host Lisp before any expansion.  This is
     ;; the clearest example of source code being ordinary Lisp data: the
@@ -5130,8 +5232,9 @@
     (dolist (f forms)
       (setf *current-source-line* (form-line f))
       (when (and (consp f) (eq (car f) 'defun))
-        (setf (gethash (second f) *functions*)
-              (append (gethash (second f) *functions*) (list :body (cdddr f))))))
+        (let ((body (normalize-defun-body (cdddr f))))
+          (setf (gethash (second f) *functions*)
+                (append (gethash (second f) *functions*) (list :body body))))))
     (scan-top-level forms)
     (scan-implicit-globals forms)
     (infer-parameter-types forms)
