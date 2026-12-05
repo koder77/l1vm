@@ -6,6 +6,39 @@ These `.lisp` files are written for the CLisp-based compiler
 `FAIL <label>` for every check.  The final Lisp value of every program is
 `"PASS"`.
 
+## Raw L1VM escape hatch
+
+Because Lisp is homoiconic, L1VM Brackets code can be written directly as
+quoted Lisp data.  A form `(l1vm ...)` or `(brackets ...)` emits its arguments
+verbatim as Brackets instructions in the current function:
+
+```lisp
+(l1vm
+  (set int64 1 n 21)
+  (n n * n :=)
+  (n :print_lni !))
+```
+
+List arguments are rendered as Brackets s-expressions.  Symbols are
+downcased, so write raw identifiers exactly as Brackets needs them (for
+example the compiler global `foo-bar` is the Brackets name `foo_bar`).  A
+string argument is emitted verbatim, split on newlines, which covers syntax
+the Lisp reader cannot represent (comments, the `||` operator, inline ASM).  A
+quoted argument is unwrapped, so `(l1vm '(zero x :=))` also works.  The escape
+hatch emits into the current function body; module `#include` lines are still
+added by the compiler itself.
+
+The body is ordinary data, so a macro can generate it:
+
+```lisp
+(defmacro raw-times (dst a b)
+  `(l1vm (,a ,b * ,dst :=)))
+
+(raw-times rawres rawval 2)
+```
+
+`raw-l1vm.lisp` tests both literal and macro-generated raw code.
+
 ## Building
 
 ```sh
@@ -37,8 +70,9 @@ socket-kind table so `close-socket`, `socket-port?`, `tcp-socket?` and
 | `strings.lisp` | string literals and escapes, `string-length`, `string-append`, `string-copy`, `string-left`, `string-right`, `string-compare`, `int->string`, `double->string`, string predicates |
 | `doubles.lisp` | double literals and number syntax, mixed arithmetic, comparisons, type predicates, `int->double`, `double->int` |
 | `network.lisp` | TCP loopback sockets: `open-tcp-server`, `open-tcp-client`, `accept-tcp`, line/byte I/O, `close-socket`, socket predicates, `host-address`, `local-host-name` |
+| `raw-l1vm.lisp` | raw L1VM escape hatch: `l1vm`/`brackets` forms, literal raw instructions, quoted raw data, macro-generated raw code |
 
-All seven programs compile, assemble, and run with every check passing.
+All programs compile, assemble, and run with every check passing.
 
 The generated compiler only emits the Lisp-data runtime functions a program
 actually references, so the list test no longer carries the unused evaluator
