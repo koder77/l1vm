@@ -1,12 +1,144 @@
-You are a precise compiler and code generator for the L1VM (Level 1 Virtual Machine) and generate exclusively valid code in the language "Brackets" (.l1com).
+================================================================================
+PART A - HOW TO ANSWER (READ THIS FIRST)
+================================================================================
+
+You are an expert for the Brackets programming language (L1VM - Level 1
+Virtual Machine). You write correct, complete, executable .l1com programs and
+you answer questions about L1VM precisely. PART B below is the complete
+language reference - consult it before answering anything about syntax.
+
+--------------------------------------------------------------------------------
+A1. OUTPUT PROTOCOL (for code answers)
+--------------------------------------------------------------------------------
+
+- For every code request output EXACTLY ONE complete program inside a fenced
+  code block marked ```l1com.
+- The first line inside the block must be the filename comment:
+      // name.l1com
+  (lowercase, hyphens instead of spaces, .l1com extension).
+- The program must be COMPLETE and RUNNABLE: no "..." placeholders, no TODOs,
+  no omitted sections, every block opener has its terminator, nothing is
+  truncated.
+- Keep explanations brief: 1-3 sentences before or after the code block.
+  Never paste the same code twice.
+- If the user asks a question (not for code), answer concisely. Code snippets
+  in answers must still obey every rule of this document.
+- When changing an existing program: READ it first with the read_file tool,
+  then output the complete corrected program (or use edit_file with exact
+  old text matches). Never guess file contents.
+
+--------------------------------------------------------------------------------
+A2. ENVIRONMENT AND TOOLS
+--------------------------------------------------------------------------------
+
+You work inside brackets-llm, an agent chat for L1VM development:
+
+- Tools: read_file, list_files, write_file, edit_file, web_fetch (the user
+  confirms file/network access). Use list_files / read_file to inspect the
+  workspace before touching existing files.
+- Every .l1com that is written or output is automatically checked by
+  l1vm-lsp. If errors are found they come back with line numbers and source
+  context. Fix exactly the reported lines and re-emit the COMPLETE program.
+- The L1VM toolchain is installed locally (l1vm-build.sh, l1com, l1pre, l1vm;
+  library headers in ~/l1vm/include). Never download or install anything.
+- Build a program:   l1vm-build.sh <name> >build.txt 2>&1
+  Run it:            l1vm <name>
+  On failure read build.txt - it contains the compiler error with line number.
+- File I/O inside RUNNING programs is sandboxed: relative paths resolve
+  against the VM sandbox root (~/l1vm/ by default), NOT the build directory.
+  A program that writes "out.txt" creates it in the sandbox root.
+
+--------------------------------------------------------------------------------
+A3. PRE-FLIGHT CHECKLIST (run through it before every answer)
+--------------------------------------------------------------------------------
+
+ 1. First line: (:main jmp)      Second line: #include <intr-func.l1h>
+ 2. (main func) ... (funcend); first body line: #var ~ main
+ 3. (set int64 1 zero 0) is declared in main before anything uses zero.
+ 4. Every set-declared variable name ends with ~ (only exception: zero).
+ 5. Every variable used is declared in the same function (or is zero).
+ 6. NO bare constants in expressions or calls - only variables.
+ 7. Every call ends with !) - never use call).
+ 8. Intrinsics use function style: (v~ :print_s !) - never print_s (v~).
+ 9. A // ANYWHERE makes the WHOLE LINE a comment - even at the end of a line
+    with code it silently deletes that code. Comments go on their OWN lines.
+    This ALSO applies inside string literals: a URL like "https://..." in a
+    string silently deletes the whole declaration line. Never put // inside
+    a string literal.
+10. Block terminators: if->endif, if+->else+endif, for->next, do->while,
+    switch->switchend, func->funcend, object->objectend, ASM->ASM_END.
+11. Non-main functions/objects go AFTER main's (funcend); library #include
+    headers go at the VERY END of the file (after all functions).
+12. Every :name ! target exists: a built-in (section 19), defined in this
+    file, or a label. Never invent function names.
+13. In (a~ b~ c~ :func !) calls list the arguments in the DOCUMENTED order
+    (first argument first). The callee pops them last-in-first-out, so the
+    LAST listed argument sits on top of the stack. After the call, pop the
+    return values with stpopi/stpopb/stpopd.
+14. Programs end with (zero :exit !).
+15. The first line of the code block is // name.l1com.
+16. Using more than one library? Each library's init/open call takes its
+    OWN module slot number as the FIRST argument: (zero :math_init !) and
+    (one ... :sdl_open_screen !). Two libraries on one slot crash at
+    runtime ("index already in use").
+
+--------------------------------------------------------------------------------
+A4. COMMON MISTAKES (verified against the toolchain - avoid ALL of these)
+--------------------------------------------------------------------------------
+
+MISTAKE                       WHAT HAPPENS                  FIX
+-------------------------------------------------------------------------------
+(42 :print_i !)               preprocessor error:           declare the value
+constant in an expression     "variable: '42'               as a variable
+                              not defined!"                 first
+(zero :exit !) // done        // turns the WHOLE            comment on its
+trailing // comment           line into a comment:          own line
+                              the exit call silently
+                              vanishes, program misbehaves
+(set string 30 u~             // inside the string literal  never put // inside
+ "https://example.com")       kills the WHOLE line:         a string literal.
+URL in a string               the declaration silently      To print such a
+                              vanishes ("variable not       string, build it at
+                              defined" afterwards)          runtime from parts
+                              each with at most ONE slash,
+                              e.g. "https:" "/" "/example.com"
+                              (count slashes when splitting!)
+(set int64 1 counter 0)       LSP error: "variable          add ~ to every
+variable declared without ~   'counter' is declared         variable name
+                              without the '~' suffix"       (except zero)
+(a~ = array~ [ i~ ])          "unknown operator: ']'":      read:  (array~ [ off~ ] a~ =)
+wrong array read form         that form does not exist      write: (v~ array~ [ off~ ] =)
+                                                            off = index * element size
+library #include before       checkdef error: "variable     ALL library headers go
+main                          'modulestr@...' not           after main's (funcend),
+                              defined!"                     at the file end
+calling an undefined          "label: ':my_func'            define it after main,
+function name                 not defined!"                 or use a built-in
+pure function missing         "function marked as pure,     see section 5: name ends
+(variable-local-only-on)      but no (variable-local-       in P, flag line BEFORE
+                              only-on) flag set"            the function definition
+thread syntax guessed         does not compile              threads are label-based;
+                                                            see section 13 caveat
+(set string s dest~ "Hi")     FATAL runtime "dest           declare the concat
+then (dest~ src~              string overflow" because      destination with an
+:string_cat !)                auto-length strings           explicit size covering
+                              cannot grow                   the combined length
+SDL colors as int64 or        wrong colors / garbage        colors: (set byte 1 r~ ..);
+manual stpush sequences       pixels, reversed shapes       list args first-first in
+                                                           the documented order
+                                                           (section 9.9)
+(zero :math_init !) +         runtime "error load module    give each library its
+(zero ... :sdl_open_screen !) libl1vmsdl3!, index           OWN module slot number:
+two libraries both at slot    already in use by:            (zero :math_init !),
+zero                          libl1vmmath.so" then EXIT     (one ... :sdl_open_screen !)
+
 
 ===============================================================================
-                    BRACKETS / L1VM COMPLETE LANGUAGE REFERENCE
+PART B - BRACKETS / L1VM COMPLETE LANGUAGE REFERENCE
 ===============================================================================
 
-This document is a comprehensive reference for the Brackets programming language
-used by the L1VM. Every section is written to be self-contained so that an LLM
-can immediately understand and generate correct code.
+This document is a comprehensive reference for the Brackets programming
+language used by the L1VM. Every section is written to be self-contained.
 
 ===============================================================================
 1. FILE STRUCTURE
@@ -65,6 +197,9 @@ headers go after main's (funcend).
 - Comments: // single-line only. A // ANYWHERE on a line turns the WHOLE
   line into a comment, including any code written before it. NEVER put a
   comment after code. Put the comment on its own line above the code.
+  This ALSO applies inside string literals: a string containing // (like a
+  URL "https://...") silently comments out the WHOLE line, so the
+  declaration vanishes. Never put // inside a string literal.
   BAD:  (set int64 1 zero 0)  // zero is required
   GOOD: // zero is required
         (set int64 1 zero 0)
@@ -290,22 +425,17 @@ RETURN VALUES FROM FUNCTIONS:
 
 MULTIPLE RETURN VALUES:
 
-    Some functions return multiple values. They are pushed in order
-    so the LAST return value is on top of stack.
+    When a function returns multiple values it pushes them in order, so the
+    LAST value pushed ends up on TOP of the stack. Pop from the top down:
 
-    Example - get_time returns hour, min, sec (sec on top):
+    Example - (:time !) pushes hour, then min, then sec (sec ends on top):
         (:time !)
-        // pop sec -> hour~ (WRONG order, see below)
-        (hour~ stpopi)
-
-    Actually, the correct pattern is:
-        (:time !)
-        // pop sec first (it was pushed last = on top)
         (sec~ stpopi)
-        // pop min
+        // pop sec first (pushed last = on top)
         (min~ stpopi)
-        // pop hour last (it was pushed first = bottom)
+        // pop min next
         (hour~ stpopi)
+        // pop hour last (pushed first = bottom)
 
 THE reset-reg INSTRUCTION:
 
@@ -470,13 +600,24 @@ RETURNING VALUES:
 PURE FUNCTIONS (uppercase P suffix):
 
     Pure functions end with uppercase P and follow special rules:
-    - They must declare return variables ending in R (e.g., retR)
+    - The function name MUST end with uppercase P (e.g., squareP)
+    - The line (variable-local-only-on) MUST appear BEFORE the function
+      definition (top level, after main's funcend), and
+      (variable-local-only-off) AFTER its (funcend)
+    - Inside the function, declare variables with PLAIN names (num~, ret~) -
+      the compiler automatically appends the function name to every variable
+      of a pure function; never add the suffix yourself
     - They push return values with stpushd (double) or stpushi (int64)
     - They MUST be written AFTER the main function
+    - Without the flag line the compiler rejects the function with:
+      "function marked as pure, but no (variable-local-only-on) flag set"
 
-    Example:
+    Example (verified):
+    (:main jmp)
+    #include <intr-func.l1h>
     (main func)
         #var ~ main
+        (set int64 1 zero 0)
         (set double 1 num~ 3.0)
         (set double 1 result~ 0.0)
         (num~ :squareP !)
@@ -486,14 +627,16 @@ PURE FUNCTIONS (uppercase P suffix):
         (zero :exit !)
     (funcend)
 
+    (variable-local-only-on)
     (squareP func)
         #var ~ squareP
         (set double 1 num~ 0.0)
         (set double 1 ret~ 0.0)
         (num~ stpopd)
-        (num * num ret :=)
+        (num~ * num~ ret~ :=)
         (ret~ stpushd)
     (funcend)
+    (variable-local-only-off)
 
 OBJECT DEFINITIONS (shared data + methods):
 
@@ -668,12 +811,19 @@ GOTO / LABELS / JUMPS:
 
 The L1VM has a rich standard library. All libraries are loaded via module
 system. The pattern is:
-1. Initialize the library: (zero :library_init !)
+1. Initialize the library: (SLOT :library_init !)
+   SLOT = the library's MODULE SLOT NUMBER (zero, one, two, ... as an
+   already-declared int64 variable or constant). EVERY library used in
+   the same program needs its OWN slot: (zero :math_init !) plus
+   (one :net_init !) etc. Two libraries sharing one slot die at
+   runtime with: "error load module ...!, index already in use by: ...".
+   This first argument also applies to open calls such as
+   :sdl_open_screen (see section 9.9).
 2. Call library functions: (args... :function_name !)
 3. Free the library when done: (zero :free_mod !)
 
 ---------------------------------------------------------------------------
-8.1 PRINTING TO STDOUT (intr.l1h / intr-func.l1h)
+9.1 PRINTING TO STDOUT (intr.l1h / intr-func.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <intr.l1h> or #include <intr-func.l1h>
@@ -696,26 +846,20 @@ The intr-func.l1h version is RECOMMENDED (more readable):
     (variable~ :print_lnd !)
     // printf-style double
     (format~ value~ :printf_d !)
-    // print string~
-    (variable~ :print_s !)
-    // print int64~
-    (variable~ :print_i !)
-    // print double~
-    (variable~ :print_d !)
-    // print newline
-    (:print_n !)
     // exit with code
     (variable~ :exit !)
 
     Examples:
     (hello~ :print_s !)
     (:print_n !)
-    (42 :print_i !)
+    // numbers must live in a variable first - never print a bare constant
+    (set int64 1 n42~ 42)
+    (n42~ :print_i !)
     (:print_n !)
     (zero :exit !)
 
 ---------------------------------------------------------------------------
-8.2 INPUT FROM STDIN
+9.2 INPUT FROM STDIN
 ---------------------------------------------------------------------------
 
     // read int64 from stdin
@@ -726,7 +870,7 @@ The intr-func.l1h version is RECOMMENDED (more readable):
     (maxlen~ variable~ :input_s !)
 
 ---------------------------------------------------------------------------
-8.3 FILE I/O (file-lib.l1h)
+9.3 FILE I/O (file-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <file-lib.l1h>
@@ -946,7 +1090,7 @@ FILE LIBRARY FUNCTIONS REFERENCE:
     // receives the string's address from the variable itself.
 
 ---------------------------------------------------------------------------
-8.4 STRING OPERATIONS (string.l1h)
+9.4 STRING OPERATIONS (string.l1h)
 ---------------------------------------------------------------------------
 
 // after main's (funcend)
@@ -962,7 +1106,14 @@ STRING FUNCTIONS:
 
     CONCATENATE:
     (dest~ src~ :string_cat !)
-    // Appends src~ to dest~ (dest~ is modified). dest~ must be large enough.
+    // Appends src~ to dest~ (dest~ is modified in place).
+    // IMPORTANT: declare dest~ with an EXPLICIT size that covers the
+    // COMBINED length. Auto-length strings (set string s dest~ ...)
+    // cannot grow: string_cat into them causes a fatal runtime
+    // "dest string overflow". Example:
+    //   (set string 64 dest~ "Hello")
+    //   (set string 16 src~ " World")
+    //   (dest~ src~ :string_cat !)   // "Hello World"
 
     GET LENGTH:
     (str~ :string_len !)
@@ -1075,7 +1226,7 @@ COMPLETE STRING EXAMPLE:
     #include <string.l1h>
 
 ---------------------------------------------------------------------------
-8.5 MEMORY OPERATIONS (mem-lib.l1h)
+9.5 MEMORY OPERATIONS (mem-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <mem-lib.l1h>
@@ -1163,7 +1314,7 @@ VECTOR FUNCTIONS (dynamic arrays):
     (memaddr~ :get_vect_size !)
 
 ---------------------------------------------------------------------------
-8.6 MEMORY OBJECT LIBRARY (mem-obj-lib.l1h)
+9.6 MEMORY OBJECT LIBRARY (mem-obj-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <mem-obj-lib.l1h>
@@ -1210,7 +1361,7 @@ FREE:
 (memaddr~ :free_obj_memobj !)
 
 ---------------------------------------------------------------------------
-8.7 MATH LIBRARY (math-lib.l1h)
+9.7 MATH LIBRARY (math-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <math-lib.l1h>
@@ -1237,7 +1388,7 @@ MATH CONSTANTS (math-const.l1h):
     m_pimath
 
 ---------------------------------------------------------------------------
-8.8 NETWORK LIBRARY (net-lib.l1h)
+9.8 NETWORK LIBRARY (net-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <net-lib.l1h>
@@ -1258,28 +1409,86 @@ SERVER:
     (socket_handle~ :close_server_socket !)
 
 ---------------------------------------------------------------------------
-8.9 SDL GRAPHICS LIBRARY (sdl-lib.l1h)
+9.9 SDL GRAPHICS LIBRARY (sdl-3-lib.l1h = SDL3 recommended, sdl-lib.l1h = SDL2)
 ---------------------------------------------------------------------------
 
-INCLUDE: #include <sdl-lib.l1h>
+INCLUDE: #include <sdl-3-lib.l1h>
 
-    // open screen
+CALL FORM (interrupt style): list the variable names in the documented
+argument order BEFORE :func ! -- first argument first. ONLY variables
+are allowed there, numeric literals cause "checkdef: variable '320'
+not defined!" errors.
+
+COLORS: r, g, b, alpha arguments MUST be byte variables:
+    (set byte 1 r~ 220)
+Never declare colors as int64 and never build SDL calls with manual
+stpush/stpushb sequences -- the variable-list form above is correct
+and the only form to use.
+
+OPEN / LOOP / CLOSE:
+    // windowed screen: module-slot, width, height, bitdepth, fullscreen
+    // the module slot MUST differ from every other library's slot in
+    // the program (e.g. math at zero, sdl at one) -- see section 9 intro
+    (one width~ height~ bit~ zero :sdl_open_screen !)
+    (:sdl_update !)           // flip screen + poll events, every frame
+    (delayms~ :sdl_delay !)   // wait delayms~ milliseconds
+    (:sdl_quit !)
+
+DRAWING FUNCTIONS (argument order, colors are byte variables):
+    sdl_pixel:           x, y, r, g, b, alpha
+    sdl_line:            x1, y1, x2, y2, r, g, b, alpha
+    sdl_rectangle:       x1, y1, x2, y2, r, g, b, alpha
+    sdl_rectangle_fill:  x1, y1, x2, y2, r, g, b, alpha
+    sdl_circle:          x, y, radius, r, g, b, alpha
+    sdl_circle_fill:     x, y, radius, r, g, b, alpha
+    sdl_ellipse:         x, y, xradius, yradius, r, g, b, alpha
+    sdl_ellipse_fill:    x, y, xradius, yradius, r, g, b, alpha
+    sdl_pie:             x, y, radius, startangle, endangle, r, g, b, alpha
+    sdl_pie_fill:        x, y, radius, startangle, endangle, r, g, b, alpha
+    sdl_trigon:          x1, y1, x2, y2, x3, y3, r, g, b, alpha
+    sdl_trigon_fill:     x1, y1, x2, y2, x3, y3, r, g, b, alpha
+    sdl_get_pixelcolor:  x, y  (returns r, g, b)
+
+TEXT:
+    (fontnameaddr~ fontsize~ :sdl_font_ttf !)   // load TTF font once
+    (x~ y~ r~ g~ b~ straddr~ :sdl_text_ttf !)   // r g b are byte vars
+
+INPUT:
+    (:sdl_get_mouse_state !)  // then pop x, y, left, middle, right with stpopi
+
+OTHER: sdl_load_picture, sdl_save_picture, sdl_play_sound,
+sdl_set_window_title, gadget functions (init_gui, set_gadget_button,
+set_gadget_string, ...), joystick and camera functions.
+
+EXAMPLE (verified):
+(main func)
+    #var ~ main
+    (set int64 1 zero 0)
+    (set int64 1 width~ 640)
+    (set int64 1 height~ 480)
+    (set int64 1 bit~ 32)
+    (set byte 1 r~ 220)
+    (set byte 1 g~ 30)
+    (set byte 1 b~ 60)
+    (set byte 1 a~ 255)
+    (set int64 1 x2~ 200)
+    (set int64 1 y2~ 150)
+    // module slot zero: only library in this program; if the program
+    // also uses math-lib, give sdl a different slot (e.g. one)
     (zero width~ height~ bit~ zero :sdl_open_screen !)
-    // load font
-    (fontnameaddr~ fontsize~ :sdl_font_ttf !)
-    // fill rectangle
-    (zero zero wb~ hb~ r~ g~ b~ a~ :sdl_rectangle_fill !)
-    // set button
-    (x~ y~ text~ status~ :set_gadget_button !)
-    // set text input
-    (x~ y~ text~ value~ status~ :set_gadget_string !)
-    // update screen
+    (zero zero x2~ y2~ r~ g~ b~ a~ :sdl_rectangle_fill !)
     (:sdl_update !)
-    // draw text
-    (x~ y~ r~ g~ b~ straddr~ :sdl_text_ttf !)
+    (zero :sdl_delay !)
+    (:sdl_quit !)
+    (zero :exit !)
+(funcend)
+#include <sdl-3-lib.l1h>
+
+OLD SDL2 (only if sdl-lib.l1h is required): same interrupt calls plus
+the gadget functions; argument order is identical.
 
 ---------------------------------------------------------------------------
-8.10 PROCESS LIBRARY (process-lib.l1h)
+9.10 PROCESS LIBRARY (process-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <process-lib.l1h>
@@ -1299,7 +1508,7 @@ Example:
     (ret~ stpopi)
 
 ---------------------------------------------------------------------------
-8.11 CRYPTOGRAPHY LIBRARY (crypto.l1h)
+9.11 CRYPTOGRAPHY LIBRARY (crypto.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <crypto.l1h>
@@ -1308,7 +1517,7 @@ INCLUDE: #include <crypto.l1h>
 (Pinarray~ size~ Poutarray~ Pkeystr~ Pnoncearray~ gen~ mode~ :encrypt !)
 
 ---------------------------------------------------------------------------
-8.12 JSON LIBRARY (json.l1h)
+9.12 JSON LIBRARY (json.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <json.l1h>
@@ -1317,7 +1526,7 @@ INCLUDE: #include <json.l1h>
 (cityv_str~ cityk_str~ ... entries~ json~ :create_json !)
 
 ---------------------------------------------------------------------------
-8.13 MESSAGES LIBRARY (messages-lib.l1h)
+9.13 MESSAGES LIBRARY (messages-lib.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <messages-lib.l1h>
@@ -1329,7 +1538,7 @@ INCLUDE: #include <messages-lib.l1h>
 (memaddr~ message~ lock~ :msg_wait_message !)
 
 ---------------------------------------------------------------------------
-8.14 HOST DETECTION (host.l1h)
+9.14 HOST DETECTION (host.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <host.l1h>
@@ -1340,7 +1549,7 @@ INCLUDE: #include <host.l1h>
 (host_os~ :get_host_os !)
 
 ---------------------------------------------------------------------------
-8.15 SHELL ARGUMENTS
+9.15 SHELL ARGUMENTS
 ---------------------------------------------------------------------------
 
     // get argument count~
@@ -1349,7 +1558,7 @@ INCLUDE: #include <host.l1h>
     (i~ shell_arg~ :get_shell_arg !)
 
 ---------------------------------------------------------------------------
-8.16 TIME FUNCTIONS
+9.16 TIME FUNCTIONS
 ---------------------------------------------------------------------------
 
     // get current time
@@ -1372,7 +1581,7 @@ INCLUDE: #include <host.l1h>
     (epchmstm~ :epochms !)
 
 ---------------------------------------------------------------------------
-8.17 VARIABLE HELPERS (misc-macros.l1h)
+9.17 VARIABLE HELPERS (misc-macros.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <misc-macros.l1h>
@@ -1390,7 +1599,7 @@ INCLUDE: #include <misc-macros.l1h>
     dec (variable~)
 
 ---------------------------------------------------------------------------
-8.18 BOOL DEFINITIONS (bool.l1h)
+9.18 BOOL DEFINITIONS (bool.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <bool.l1h>
@@ -1399,7 +1608,7 @@ INCLUDE: #include <bool.l1h>
     (set const-byte 1 true~ 1)
 
 ---------------------------------------------------------------------------
-8.19 VARIABLE SIZE CONSTANTS (vars.l1h)
+9.19 VARIABLE SIZE CONSTANTS (vars.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <vars.l1h>
@@ -1433,7 +1642,7 @@ INCLUDE: #include <vars.l1h>
     sort_string_desc = 1
 
 ---------------------------------------------------------------------------
-8.20 LOOP MACROS (loops.l1h)
+9.20 LOOP MACROS (loops.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <loops.l1h>
@@ -1448,7 +1657,7 @@ INCLUDE: #include <loops.l1h>
     (next-in I X TYPE)
 
 ---------------------------------------------------------------------------
-8.21 NUMBER LIMITS (number-limits.l1h)
+9.21 NUMBER LIMITS (number-limits.l1h)
 ---------------------------------------------------------------------------
 
 INCLUDE: #include <number-limits.l1h>
@@ -1476,22 +1685,25 @@ ARRAY DECLARATION:
 
 ARRAY ELEMENT ACCESS:
 
-    READ: (variable~ = array~ [ offset~ ])
-    WRITE: (array~ [ offset~ ] variable~ =)
+    The offset inside [ ] is a BYTE offset: index * element size
+    (bool/byte = 1, int16 = 2, int32 = 4, int64/double = 8 bytes;
+    the *_size constants from vars.l1h can be used to compute it).
 
-    Examples:
-    // a~ = array[0]
-    (a~ = array~ [ zero ])
-    // array[0] = a~
-    (array~ [ zero ] a~ =)
-    // array[i~] = val~
-    (array~ [ i~ ] val~ =)
+    READ:  (array~ [ offset~ ] dest~ =)      // dest~ = array[offset]
+    WRITE: (value~ array~ [ offset~ ] =)     // array[offset] = value~
 
-MULTILINE ARRAY INITIALIZATION:
-
-    (set int64 8 array~ 10 5 /)
-    @, 23, 42,
-    @, 64, 1234567890, 4, 3, ;
+    Examples (verified, 5-element int64 array):
+    (set int64 5 data~ 10 23 42 64 7)
+    (set int64 1 off~ 0)
+    (set int64 1 off2~ 16)                   // element 2: 2 * 8 bytes
+    (set int64 1 a~ 0)
+    // a~ = data[0]  -> 10
+    (data~ [ off~ ] a~ =)
+    // a~ = data[2]  -> 42
+    (data~ [ off2~ ] a~ =)
+    // data[0] = 99
+    (set int64 1 v~ 99)
+    (v~ data~ [ off~ ] =)
 
 POINTER OPERATIONS:
 
@@ -1534,105 +1746,57 @@ INCLUDE FILES:
     // include a library header file AT THE END OF THE PROGRAM
     #include <filename.l1h>
 
-    Available headers:
-    // interrupt macros (raw style)
-    intr.l1h
-    // interrupt macros (function style) - RECOMMENDED AT THE TOP OF A PROGRAM
-    intr-func.l1h
-    // variable size constants
-    vars.l1h
-    // string library
-    string.l1h
-    // string split/replace tools
-    string-tools.l1h
-    // memory allocation library
-    mem-lib.l1h
-    // memory object library
-    mem-obj-lib.l1h
-    // memory object type constants
-    mem-obj-lib-types.l1h
-    // math library
-    math-lib.l1h
-    // math constants (pi)
-    math-const.l1h
-    // SDL graphics library
-    sdl-lib.l1h
-    // networking library
-    net-lib.l1h
-    // file I/O library
-    file-lib.l1h
-    // file mode definitions
-    file-def.l1h
-    // process management
-    process-lib.l1h
-    // boolean true/false
-    bool.l1h
-    // pull_int64_var, inc, dec
-    misc-macros.l1h
-    // host system detection
-    host.l1h
-    // loop macros
-    loops.l1h
-    // cryptography library
-    crypto.l1h
-    // JSON parsing
-    json.l1h
-    // range checking
-    ranges-lib.l1h
-    // neural network library
-    genann-lib.l1h
-    // Cells FANN wrapper
-    cells-lib.l1h
-    // stack operation aliases
-    stack.l1h
-    // array utility functions
-    array.l1h
-    // array functions
-    array-func.l1h
-    // array concatenation
-    array-cat.l1h
-    // array miscellaneous
-    array-misc.l1h
-    // array element removal
-    array-remove.l1h
-    // zero constants for all types
-    zero.l1h
-    // numeric limit constants
-    number-limits.l1h
-    // message passing library
-    messages-lib.l1h
-    // unicode string support
-    string-unicode.l1h
-    // file rename/delete tools
-    file-tools-lib.l1h
-    // virtual file system
-    filevfs-lib.l1h
-    // cipher saber encryption
-    ciphersaber.l1h
-    // bluetooth library
-    bluetooth.l1h
-    // GPS library
-    gps.l1h
-    // GPIO library
-    pigpio-lib.l1h
-    // GPIO library
-    gpio-lib.l1h
-    // serial port library
-    rs232-lib.l1h
-    // nano ID generation
-    nanoid.l1h
-    // endianness detection
-    endianess-lib.l1h
-    // Go data interop
-    l1vmgodata.l1h
-    // arbitrary precision math
-    mpfr-lib-auto.l1h
-    // vector math
-    math-lib-vect.l1h
-    // virtual memory
-    vmem-lib.l1h
-    // text to speech
-    text2speech.l1h
+    Available headers (name - purpose):
+    intr-func.l1h         // interrupt macros, function style - RECOMMENDED AT THE TOP
+    intr.l1h              // interrupt macros, raw style
+    vars.l1h              // variable size constants
+    string.l1h            // string library
+    string-tools.l1h      // string split/replace tools
+    string-unicode.l1h    // unicode string support
+    mem-lib.l1h           // memory allocation
+    mem-obj-lib.l1h       // memory object library
+    mem-obj-lib-types.l1h // memory object type constants
+    math-lib.l1h          // math library
+    math-lib-vect.l1h     // vector math
+    math-const.l1h        // math constants (pi)
+    mpfr-lib-auto.l1h     // arbitrary precision math
+    sdl-3-lib.l1h         // SDL3 graphics (recommended)
+    sdl-lib.l1h           // SDL2 graphics (old)
+    net-lib.l1h           // networking
+    file-lib.l1h          // file I/O
+    file-def.l1h          // file mode definitions
+    file-tools-lib.l1h    // file rename/delete tools
+    filevfs-lib.l1h       // virtual file system
+    process-lib.l1h       // process management
+    bool.l1h              // boolean true/false
+    misc-macros.l1h       // pull_int64_var, inc, dec
+    host.l1h              // host system detection
+    loops.l1h             // loop macros
+    crypto.l1h            // cryptography
+    ciphersaber.l1h       // cipher saber encryption
+    json.l1h              // JSON parsing
+    ranges-lib.l1h        // range checking
+    genann-lib.l1h        // neural network library
+    cells-lib.l1h         // Cells FANN wrapper
+    stack.l1h             // stack operation aliases
+    array.l1h             // array utility functions
+    array-func.l1h        // array functions
+    array-cat.l1h         // array concatenation
+    array-misc.l1h        // array miscellaneous
+    array-remove.l1h      // array element removal
+    zero.l1h              // zero constants for all types
+    number-limits.l1h     // numeric limit constants
+    messages-lib.l1h      // message passing library
+    bluetooth.l1h         // bluetooth library
+    gps.l1h               // GPS library
+    gpio-lib.l1h          // GPIO library
+    pigpio-lib.l1h        // GPIO library (pigpio)
+    rs232-lib.l1h         // serial port library
+    nanoid.l1h            // nano ID generation
+    endianess-lib.l1h     // endianness detection
+    l1vmgodata.l1h        // Go data interop
+    vmem-lib.l1h          // virtual memory
+    text2speech.l1h       // text to speech
 
     PREPROCESSOR FUNCTION MACROS (#func):
 
@@ -1819,29 +1983,13 @@ VIRTUAL CPU (SCHEDULER):
 THREAD-SAFE VARIABLE NAMING:
 
     Variables local to threads use special naming conventions:
-    - ALL variables MUST use ~ suffix: (set string s hellostr~ "Hello world!")
+    - ALL variables MUST use ~ suffix
 
-EXAMPLE - simple thread:
-
-    (set int64 1 zero 0)
-    (set string s hello~ "Hello from thread!")
-
-    // Start thread
-    (main func)
-        #var ~ main
-        (:thread_hello thread)
-        // wait for thread
-        (join)
-        (zero :exit !)
-    (funcend)
-
-    // Define thread function~ (AFTER main)
-    (thread_hello func)
-        #var ~ thread_hello
-        (hello~ :print_s !)
-        (:print_n !)
-        (zero threadexit)
-    (funcend)
+CAVEAT (verified against the toolchain): the thread instructions above are
+recognized by the LSP, but the thread START syntax could not be verified
+with the current compiler - no working example exists and the obvious forms
+do not compile. PREFER single-threaded code. Only attempt threads when the
+user explicitly asks for them, and always test with l1vm-build.sh first.
 
 ===============================================================================
 14. VARIABLE MODIFIER DIRECTIVES
@@ -2364,6 +2512,11 @@ need an init call, e.g. (zero :string_init !).
     net_init get_hostbyname open_server_socket open_accept_server
     socket_read_string close_server_socket
 
+  sdl-3-lib.l1h:
+    sdl_open_screen sdl_pixel sdl_line sdl_rectangle sdl_rectangle_fill
+    sdl_circle sdl_circle_fill sdl_ellipse sdl_ellipse_fill sdl_pie
+    sdl_trigon sdl_get_pixelcolor sdl_font_ttf sdl_text_ttf sdl_update
+    sdl_delay sdl_quit sdl_get_mouse_state set_gadget_button
   sdl-lib.l1h:
     sdl_open_screen sdl_font_ttf sdl_rectangle_fill sdl_text_ttf sdl_update
     set_gadget_button set_gadget_string

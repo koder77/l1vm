@@ -148,6 +148,7 @@
 (defvar *runtime-code* nil)                          ; support functions
 (defvar *runtime-needed* nil)
 (defvar *runtime-fns* nil)                           ; requested support functions
+(defvar *list-arrays-needed* nil)                    ; heap arrays without function bodies
 
 (defun emit (s) (push s *out*))
 (defun emitf (fmt &rest args) (emit (apply #'format nil fmt args)))
@@ -174,6 +175,7 @@
         *lisp-symbol-count* 0 *lisp-string-count* 0
         *lisp-symbol-names* nil *lisp-string-texts* nil
         *runtime-code* nil *runtime-needed* nil *runtime-fns* nil
+        *list-arrays-needed* nil
         *string-module-needed* nil
         *math-module-needed* nil
         *net-module-needed* nil *net-helpers-emitted* nil
@@ -461,6 +463,74 @@
       (multiple-value-bind (n ty) (compile-expr a)
         (push (list n ty) vals)))
     (emit-support-call-values name (reverse vals) rtype)))
+
+;;; ---------------------------------------------------------------------------
+;;; Inlined list primitives
+;;; ---------------------------------------------------------------------------
+;;; The four basic Lisp-data primitives are short enough that emitting their
+;;; bodies directly beats a call: a call also pays for l1com's register
+;;; save/restore around the call plus the pop and reset-reg afterwards.
+;;; Inlining needs the heap arrays but not the runtime function bodies.
+
+(defparameter *inline-primitive-names*
+  '("l1_car" "l1_cdr" "l1_null" "l1_consp"))
+
+(defun inline-primitive-p (name)
+  (member name *inline-primitive-names* :test #'string=))
+
+(defun need-list-arrays ()
+  "Declare the cons-cell heap arrays without emitting any runtime function."
+  (setf *runtime-needed* t)
+  (setf *list-arrays-needed* t))
+
+(defun emit-inline-primitive (name vals)
+  "Emit the body of list primitive NAME for the compiled VALS (one pair).
+   Return the result variable and its type, like EMIT-SUPPORT-CALL-VALUES,
+   but without any call, stack traffic or reset-reg."
+  (need-list-arrays)
+  (let ((x (first (first vals))))
+    (let ((eight (ensure-literal 8 :int))
+          (tag-cons (ensure-literal +tag-cons+ :int))
+          (nilval (ensure-literal +nil-value+ :int)))
+      (cond
+        ((string= name "l1_null")
+         (let ((r (fresh-temp :int)))
+           (emitf "    (~a ~a == ~a :=)" x nilval r)
+           (values r :int)))
+        ((string= name "l1_consp")
+         (let ((tag (fresh-temp :int))
+               (r (fresh-temp :int)))
+           (emitf "    (~a ~a % ~a :=)" x eight tag)
+           (emitf "    (~a ~a == ~a :=)" tag tag-cons r)
+           (values r :int)))
+        (t
+         ;; l1_car / l1_cdr: same instruction sequence as the generated
+         ;; runtime functions, minus the call and the stack push/pop.
+         ;; The array read must be consumed INSIDE the branch: l1com keeps
+         ;; the read result only in the register binding of the destination
+         ;; variable, and that binding is dropped at the if/endif merge, so
+         ;; using the read variable after (endif) would see the stale
+         ;; initial value.  Adding zero materialises the value into the
+         ;; result variable's memory; a plain copy would be folded back
+         ;; into the read by the copy-propagation pass and lose the fix.
+         (let* ((arr (if (string= name "l1_car") "l1_cararr" "l1_cdrarr"))
+                (tag (fresh-temp :int))
+                (isc (fresh-temp :int))
+                (ix (fresh-temp :int))
+                (of (fresh-temp :int))
+                (raw (fresh-temp :lisp))
+                (r (fresh-temp :lisp)))
+           (emitf "    (~a ~a % ~a :=)" x eight tag)
+           (emitf "    (~a ~a == ~a :=)" tag tag-cons isc)
+           (emitf "    (~a if+)" isc)
+           (emitf "        (~a ~a / ~a :=)" x eight ix)
+           (emitf "        (~a ~a * ~a :=)" ix eight of)
+           (emitf "        (~a [ ~a ] ~a =)" arr of raw)
+           (emitf "        (~a zero + ~a :=)" raw r)
+           (emit "    (else)")
+           (emitf "        (~a ~a :=)" nilval r)
+           (emit "    (endif)")
+           (values r :lisp)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Variables
@@ -2407,7 +2477,7 @@
 (defun int-typed-symbol-p (sym)
   "True when SYM is a known variable whose Brackets storage is int64."
   (let ((v (lookup-var sym)))
-    (cond (v (eq (normalize-type (cdr v)) :int))
+    (cond (v (eq (normalize-type (cdr (cdr v))) :int))
           ((gethash sym *globals*)
            (eq (normalize-type (cdr (gethash sym *globals*))) :int))
           (t nil))))
@@ -3189,11 +3259,22 @@
     (values result :lisp)))
 
 (defun compile-unary-runtime (name args &optional (rtype :lisp) tagged-p)
-  (need-runtime-fn name)
-  (if tagged-p
-      (multiple-value-bind (v ty) (compile-tagged-arg (car args))
-        (emit-support-call-values name (list (list v ty)) rtype))
-      (emit-support-call name (list (car args)) rtype)))
+  (if (inline-primitive-p name)
+      (if tagged-p
+          (multiple-value-bind (v ty) (compile-tagged-arg (car args))
+            (declare (ignore ty))
+            (emit-inline-primitive name (list (list v :lisp))))
+          ;; car/cdr keep the plain compile-expr path: the argument already
+          ;; holds a tagged value and must not be re-boxed.
+          (multiple-value-bind (v ty) (compile-expr (car args))
+            (declare (ignore ty))
+            (emit-inline-primitive name (list (list v :lisp)))))
+      (progn
+        (need-runtime-fn name)
+        (if tagged-p
+            (multiple-value-bind (v ty) (compile-tagged-arg (car args))
+              (emit-support-call-values name (list (list v ty)) rtype))
+            (emit-support-call name (list (car args)) rtype)))))
 
 (defun compile-print-lisp (args)
   (need-runtime-fn "l1_print")
@@ -3574,9 +3655,6 @@
             (error "MAPCAR supports only int64 or lisp function arguments"))
           (unless (member rtype '(:int :lisp))
             (error "MAPCAR supports only int64 or lisp function results"))
-          (need-runtime-fn "l1_consp")
-          (need-runtime-fn "l1_car")
-          (need-runtime-fn "l1_cdr")
           (need-runtime-fn "l1_cons")
           (multiple-value-bind (src stype) (compile-tagged-arg (second args))
             (declare (ignore stype))
@@ -3592,11 +3670,13 @@
               (emitf "    (~a ~a :=)" src cursor)
               (emitf "    (~a ~a :=)" nilval res)
               (emitf "    (:~a)" start)
-              (let ((flag (emit-support-call-values
-                           "l1_consp" (list (list cursor :lisp)) :int)))
+              (multiple-value-bind (flag fty)
+                  (emit-inline-primitive "l1_consp" (list (list cursor :lisp)))
+                (declare (ignore fty))
                 (emitf "    (~a if+)" flag))
-              (let ((cell (emit-support-call-values
-                           "l1_car" (list (list cursor :lisp)) :lisp)))
+              (multiple-value-bind (cell cty)
+                  (emit-inline-primitive "l1_car" (list (list cursor :lisp)))
+                (declare (ignore cty))
                 (if (eq ptype :int)
                     (emitf "    (~a ~a / ~a :=)" cell eight arg)
                     (emitf "    (~a ~a :=)" cell arg))
@@ -3622,8 +3702,9 @@
                                    (list (list tagged :lisp) (list res :lisp))
                                    :lisp)))
                       (emitf "    (~a ~a :=)" newres res)))))
-              (let ((newcur (emit-support-call-values
-                             "l1_cdr" (list (list cursor :lisp)) :lisp)))
+              (multiple-value-bind (newcur nty)
+                  (emit-inline-primitive "l1_cdr" (list (list cursor :lisp)))
+                (declare (ignore nty))
                 (emitf "    (~a ~a :=)" newcur cursor))
               (emitf "    (:~a jmp)" start)
               (emit "    (else)")
@@ -3631,18 +3712,21 @@
               ;; The cons loop built the result backwards; reverse it.
               (emitf "    (~a ~a :=)" nilval out)
               (emitf "    (:~a)" rev)
-              (let ((flag (emit-support-call-values
-                           "l1_consp" (list (list res :lisp)) :int)))
+              (multiple-value-bind (flag fty)
+                  (emit-inline-primitive "l1_consp" (list (list res :lisp)))
+                (declare (ignore fty))
                 (emitf "    (~a if+)" flag))
-              (let ((cell (emit-support-call-values
-                           "l1_car" (list (list res :lisp)) :lisp)))
+              (multiple-value-bind (cell cty)
+                  (emit-inline-primitive "l1_car" (list (list res :lisp)))
+                (declare (ignore cty))
                 (let ((newout (emit-support-call-values
                                "l1_cons"
                                (list (list cell :lisp) (list out :lisp))
                                :lisp)))
                   (emitf "    (~a ~a :=)" newout out)))
-              (let ((newres (emit-support-call-values
-                             "l1_cdr" (list (list res :lisp)) :lisp)))
+              (multiple-value-bind (newres rty2)
+                  (emit-inline-primitive "l1_cdr" (list (list res :lisp)))
+                (declare (ignore rty2))
                 (emitf "    (~a ~a :=)" newres res))
               (emitf "    (:~a jmp)" rev)
               (emit "    (else)")
@@ -3878,9 +3962,6 @@
               (list-expr (second spec))
               (result-form (third spec))
               (body (cdr args)))
-         (need-runtime-fn "l1_consp")
-         (need-runtime-fn "l1_car")
-         (need-runtime-fn "l1_cdr")
          (multiple-value-bind (src stype) (compile-tagged-arg list-expr)
            (declare (ignore stype))
            (let* ((cursor (fresh-temp :lisp))
@@ -3892,13 +3973,19 @@
                (let ((bv (bind-variable var :lisp nil)))
                  (emitf "    (zero ~a :=)" bv)
                  (emitf "    (:~a)" start)
-                 (let ((flag (emit-support-call-values "l1_consp" (list (list cursor :lisp)) :int)))
+                 (multiple-value-bind (flag fty)
+                     (emit-inline-primitive "l1_consp" (list (list cursor :lisp)))
+                   (declare (ignore fty))
                    (emitf "    (~a if+)" flag))
-                 (let ((cell (emit-support-call-values "l1_car" (list (list cursor :lisp)) :lisp)))
+                 (multiple-value-bind (cell cty)
+                     (emit-inline-primitive "l1_car" (list (list cursor :lisp)))
+                   (declare (ignore cty))
                    (emitf "    (~a ~a :=)" cell bv))
                  (let ((*discard-value* t) (*tail-position* nil))
                    (compile-progn body))
-                 (let ((newcur (emit-support-call-values "l1_cdr" (list (list cursor :lisp)) :lisp)))
+                 (multiple-value-bind (newcur nty)
+                     (emit-inline-primitive "l1_cdr" (list (list cursor :lisp)))
+                   (declare (ignore nty))
                    (emitf "    (~a ~a :=)" newcur cursor))
                  (emitf "    (:~a jmp)" start)
                  (emit "    (else)")
@@ -3948,16 +4035,16 @@
        ;; listp: true for NIL or cons.
        (multiple-value-bind (v ty) (compile-tagged-arg (car args))
          (declare (ignore ty))
-         (need-runtime-fn "l1_null")
-         (need-runtime-fn "l1_consp")
-         (let ((isnull (emit-support-call-values "l1_null" (list (list v :lisp)) :int))
-               (iscons (emit-support-call-values "l1_consp" (list (list v :lisp)) :int))
-               (res (fresh-temp :int)))
-           (emitf "    (~a ~a + ~a :=)" isnull iscons res)
-           ;; res is 0,1, or 2 (shouldn't be 2) - normalize to 0/1
-           (let ((flag (fresh-temp :int)))
-             (emitf "    (~a zero != ~a :=)" res flag)
-             (values flag :int)))))
+         (multiple-value-bind (isnull nty)
+             (emit-inline-primitive "l1_null" (list (list v :lisp)))
+           (declare (ignore nty))
+           (multiple-value-bind (iscons cty)
+               (emit-inline-primitive "l1_consp" (list (list v :lisp)))
+             (declare (ignore cty))
+             ;; NIL and cons are mutually exclusive, so the sum is 0 or 1.
+             (let ((res (fresh-temp :int)))
+               (emitf "    (~a ~a + ~a :=)" isnull iscons res)
+               (values res :int))))))
       ((op= op "plusp")
        (compile-compare '> (list (car args) 0)))
       ((op= op "minusp")
@@ -4000,7 +4087,8 @@
   (append
    (when (or (runtime-fn-needed-p "l1_cons")
              (runtime-fn-needed-p "l1_car")
-             (runtime-fn-needed-p "l1_cdr"))
+             (runtime-fn-needed-p "l1_cdr")
+             *list-arrays-needed*)
      (list "(set int64 20000 l1_cararr)"
            "(set int64 20000 l1_cdrarr)"
            "(set int64 2 l1_hparr 1 0)"))
@@ -5138,15 +5226,68 @@
               (unless (gethash name decl-positions)
                 (setf (gethash name decl-positions) i))))))
 
+      ;; Pass 0a: a store that immediately follows a declaration whose initial
+      ;; value already equals the stored value is dead.  Zero-initialised
+      ;; declarations are free, so (set int64 1 t~ 0) + (zero t~ :=) only
+      ;; wastes an instruction pair.
+      (dotimes (i (1- count))
+        (let ((dt (tokens i))
+              (st (tokens (1+ i))))
+          (when (and (not (aref dead i))
+                     dt st
+                     (= (length dt) 5)
+                     (string= (first dt) "set")
+                     (string= (second dt) "int64")
+                     (string= (third dt) "1")
+                     (string= (fifth dt) "0"))
+            (multiple-value-bind (src target) (br-copy-operands st)
+              (when (and src target
+                         (string= src "zero")
+                         (string= target (fourth dt)))
+                (setf (aref dead (1+ i)) t))))))
+
+      ;; Pass 0b: fuse consecutive double negations of a truth flag.
+      ;;   (a zero != f :=)  (f zero == g :=)   ->  (a zero == g :=)
+      ;;   (a zero == f :=)  (f zero != g :=)   ->  (a zero != g :=)
+      ;; Only when the intermediate flag has no other consumer.
+      (let ((uses0 (make-hash-table :test 'equal)))
+        (dotimes (i count)
+          (unless (aref dead i)
+            (let ((ts (tokens i)))
+              (when (and ts (not (br-declaration-name ts)))
+                (dolist (token ts)
+                  (when (br-generated-temp-p token)
+                    (incf (gethash token uses0 0))))))))
+        (dotimes (i (1- count))
+          (when (and (not (aref dead i)) (not (aref dead (1+ i))))
+            (let ((ts1 (tokens i))
+                  (ts2 (tokens (1+ i))))
+              (when (and ts1 ts2 (= (length ts1) 5) (= (length ts2) 5))
+                (destructuring-bind (a zero1 op dst1 assign1) ts1
+                  (when (and (string= zero1 "zero")
+                             (member op '("==" "!=") :test #'string=)
+                             (member assign1 '("=" ":=") :test #'string=)
+                             (br-generated-temp-p dst1)
+                             (= (gethash dst1 uses0 0) 2))
+                    (destructuring-bind (dst2 zero2 op2 g assign2) ts2
+                      (when (and (string= dst2 dst1)
+                                 (string= zero2 "zero")
+                                 (string= op2
+                                           (gethash op *inverse-comparisons*))
+                                 (member assign2 '("=" ":=") :test #'string=))
+                        (set-tokens (1+ i) (br-replace-nth ts2 0 a))
+                        (setf (aref dead i) t))))))))))
+
       ;; Usage counts before any rewriting: loop inversion may only reuse the
       ;; flag temporary when the negation is its sole consumer.
       (let ((pre-uses (make-hash-table :test 'equal)))
         (dotimes (i count)
-          (let ((ts (tokens i)))
-            (when (and ts (not (br-declaration-name ts)))
-              (dolist (token ts)
-                (when (br-generated-temp-p token)
-                  (incf (gethash token pre-uses 0)))))))
+          (unless (aref dead i)
+            (let ((ts (tokens i)))
+              (when (and ts (not (br-declaration-name ts)))
+                (dolist (token ts)
+                  (when (br-generated-temp-p token)
+                    (incf (gethash token pre-uses 0))))))))
         ;; Pass 1: branch on the inverse comparison instead of materializing a
         ;; boolean, inverting it, and then branching on the inversion.
         (dotimes (i count)

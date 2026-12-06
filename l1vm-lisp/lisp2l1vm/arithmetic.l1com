@@ -110,7 +110,6 @@
     (set int64 1 t1~ 0)
     (ok~ zero != t1~ :=)
     (set int64 1 t2~ 0)
-    (zero t2~ :=)
     (t1~ if+)
     (lit28 :print_s !)
     (set string 4096 sb3~ "")
