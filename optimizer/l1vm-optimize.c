@@ -2921,6 +2921,22 @@ static int function_region_end (int start)
     return (nlines);
 }
 
+/* the function entry whose region contains "index", or -1 */
+static int function_start_containing (int index)
+{
+    int best = -1;
+    int i;
+
+    for (i = 0; i < nfunc_starts; i++)
+    {
+        if (func_starts[i] <= index && func_starts[i] > best)
+        {
+            best = func_starts[i];
+        }
+    }
+    return (best);
+}
+
 /*
  * Labels passed to "intr0 253" as the JIT start/end address are code
  * addresses, not function entries.  Treating them as function entries splits
@@ -7310,11 +7326,751 @@ static int aggr_symbol_index (const char *name)
     return (-1);
 }
 
+/* -------------------------------------------------------------------------
+ * Structural loop transformations for -O7 and above
+ *
+ * These helpers support passes which rewrite control flow shapes that are
+ * common in compiler output.  Every transformation is conservative: unknown,
+ * opaque or unmaterialised instructions make the pass bail out instead of
+ * guessing.
+ * ---------------------------------------------------------------------- */
+
+static int next_active_index (int from)
+{
+    int i;
+
+    for (i = from + 1; i < nlines; i++)
+    {
+        if (lines[i].active && lines[i].kind != LINE_BLANK &&
+            lines[i].kind != LINE_COMMENT)
+        {
+            return (i);
+        }
+    }
+    return (-1);
+}
+
+static int prev_active_index (int from)
+{
+    int i;
+
+    for (i = from - 1; i >= 0; i--)
+    {
+        if (lines[i].active && lines[i].kind != LINE_BLANK &&
+            lines[i].kind != LINE_COMMENT)
+        {
+            return (i);
+        }
+    }
+    return (-1);
+}
+
+/* 1 when an active instruction or unmaterialised text outside [lo, hi]
+   references "label" */
+static int label_refs_outside (const char *label, int lo, int hi)
+{
+    int i;
+
+    for (i = 0; i < nlines; i++)
+    {
+        Line *line = &lines[i];
+        int arg;
+
+        if (! line->active)
+        {
+            continue;
+        }
+        if (i >= lo && i <= hi)
+        {
+            continue;
+        }
+        if (line->kind == LINE_INSTR)
+        {
+            for (arg = 0; arg < line->argc && arg < OPT_MAX_ARGS; arg++)
+            {
+                if (instr_arg_is_label (line, arg) &&
+                    strcmp (line->args[arg], label) == 0)
+                {
+                    return (1);
+                }
+            }
+        }
+        if ((line->pre != NULL && text_mentions_name (line->pre, label)) ||
+            (line->replace != NULL &&
+             text_mentions_name (line->replace, label)) ||
+            (line->post != NULL && text_mentions_name (line->post, label)))
+        {
+            return (1);
+        }
+    }
+    return (0);
+}
+
+/*
+ * 1 when the loop region [header, back] is self contained: no JIT code,
+ * no opaque instructions, no "rts", no unmaterialised insertions and no
+ * label inside the region is referenced from outside.
+ */
+static int region_is_selfcontained (int header, int back, const int *jit_region)
+{
+    int i;
+
+    if (header < 0 || back < 0 || header > back)
+    {
+        return (0);
+    }
+
+    for (i = header; i <= back; i++)
+    {
+        Line *line = &lines[i];
+
+        if (! line->active)
+        {
+            continue;
+        }
+        if (jit_region != NULL && jit_region[i])
+        {
+            return (0);
+        }
+        if (line->kind == LINE_DIRECTIVE)
+        {
+            return (0);
+        }
+        if (line->pre != NULL || line->post != NULL)
+        {
+            return (0);
+        }
+        if (line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        if (op_is (line, "rts"))
+        {
+            return (0);
+        }
+        if (aggr_opaque (line) &&
+            ! (op_is (line, "intr0") && intr0_readonly (line)))
+        {
+            return (0);
+        }
+    }
+
+    for (i = header; i <= back; i++)
+    {
+        if (lines[i].active && lines[i].kind == LINE_LABEL &&
+            label_refs_outside (lines[i].op, header, back))
+        {
+            return (0);
+        }
+    }
+    return (1);
+}
+
+/* 1 when no instruction inside [lo, hi] jumps to a label outside the range */
+static int region_has_no_external_jumps (int lo, int hi)
+{
+    int i;
+
+    for (i = lo; i <= hi; i++)
+    {
+        Line *line = &lines[i];
+        int arg;
+
+        if (! line->active || line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        for (arg = 0; arg < line->argc && arg < OPT_MAX_ARGS; arg++)
+        {
+            if (instr_arg_is_label (line, arg))
+            {
+                int target = find_label (line->args[arg]);
+
+                if (target < lo || target > hi)
+                {
+                    return (0);
+                }
+            }
+        }
+    }
+    return (1);
+}
+
+/*
+ * Single register liveness.  Returns 1 when "reg" is never read before it
+ * is written again on any control flow path starting at line "index".
+ * Opaque instructions and unresolved jump targets make the register live,
+ * and the fixpoint iteration is bounded, so an unresolved analysis reports
+ * "live" and the caller must not transform.
+ */
+static int reg_dead_at (int index, int reg)
+{
+    char *live = NULL;
+    char *in_code = NULL;
+    char result = 0;
+    int max_iter;
+    int iter;
+    int i;
+    int converged = 0;
+
+    if (index < 0 || index >= nlines)
+    {
+        return (0);
+    }
+
+    live = (char *) xmalloc ((size_t) nlines);
+    in_code = (char *) xmalloc ((size_t) nlines);
+    memset (live, 0, (size_t) nlines);
+
+    {
+        int cur = 0;
+
+        for (i = 0; i < nlines; i++)
+        {
+            if (lines[i].active && lines[i].kind == LINE_DIRECTIVE)
+            {
+                cur = (strcmp (lines[i].op, ".code") == 0);
+            }
+            in_code[i] = (char) cur;
+        }
+    }
+
+    max_iter = nlines + 4;
+    if (max_iter > 1024)
+    {
+        max_iter = 1024;
+    }
+
+    for (iter = 0; iter < max_iter && ! converged; iter++)
+    {
+        int changed = 0;
+
+        for (i = nlines - 1; i >= 0; i--)
+        {
+            Line *line = &lines[i];
+            char val = 0;
+
+            if (! line->active || ! in_code[i])
+            {
+                val = 0;
+            }
+            else if (line->kind == LINE_DIRECTIVE ||
+                     line->kind == LINE_BLANK || line->kind == LINE_COMMENT ||
+                     line->kind == LINE_LABEL)
+            {
+                int nxt = next_active_index (i);
+
+                val = (nxt >= 0 && in_code[nxt]) ? live[nxt] : 0;
+            }
+            else if (line->pre != NULL || line->post != NULL)
+            {
+                val = 1;
+            }
+            else if (aggr_opaque (line) &&
+                     ! (op_is (line, "intr0") && intr0_readonly (line)))
+            {
+                /* calls and interrupts may read or clobber anything */
+                val = 1;
+            }
+            else
+            {
+                int reads = instr_reads_ireg (line, reg);
+                int writes = instr_writes_ireg (line, reg);
+                int live_out = 0;
+                int arg;
+
+                if (op_is (line, "jmp"))
+                {
+                    int target = -1;
+
+                    for (arg = 0; arg < line->argc; arg++)
+                    {
+                        if (instr_arg_is_label (line, arg))
+                        {
+                            target = find_label (line->args[arg]);
+                        }
+                    }
+                    if (target < 0)
+                    {
+                        val = 1;
+                    }
+                    else
+                    {
+                        live_out = live[target];
+                    }
+                }
+                else if (op_is (line, "rts"))
+                {
+                    live_out = 0;
+                }
+                else
+                {
+                    /* conditional jumps and super instructions have a
+                       fall through path in addition to the target */
+                    for (arg = 0; arg < line->argc; arg++)
+                    {
+                        if (instr_arg_is_label (line, arg))
+                        {
+                            int target = find_label (line->args[arg]);
+
+                            if (target < 0)
+                            {
+                                val = 1;
+                            }
+                            else
+                            {
+                                live_out |= live[target];
+                            }
+                        }
+                    }
+                    if (val == 0)
+                    {
+                        int succ = next_active_index (i);
+
+                        if (succ >= 0 && in_code[succ])
+                        {
+                            live_out |= live[succ];
+                        }
+                    }
+                }
+
+                if (val == 0)
+                {
+                    val = (char) (reads || (live_out && ! writes));
+                }
+            }
+
+            if (val != live[i])
+            {
+                live[i] = val;
+                changed = 1;
+            }
+        }
+
+        if (! changed)
+        {
+            converged = 1;
+        }
+    }
+
+    result = live[index];
+
+    free (live);
+    free (in_code);
+
+    if (! converged)
+    {
+        return (0);
+    }
+    return (! result);
+}
+
+/*
+ * 1 when every read of "reg" inside [lo, hi] is dominated by a write to
+ * "reg" in the same straight line segment.  Segments are separated by
+ * labels, branch instructions and the region borders.  "skip_line" is
+ * excluded from the read scan and "ignore_write" from the write scan
+ * (used when the writing instruction itself is being removed).
+ */
+static int region_reads_domestic (int lo, int hi, int reg,
+                                  int skip_line, int ignore_write)
+{
+    int j;
+
+    for (j = lo; j <= hi; j++)
+    {
+        Line *line = &lines[j];
+        int seg_start;
+        int m;
+        int found;
+
+        if (! line->active || line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        if (j == skip_line || ! instr_reads_ireg (line, reg))
+        {
+            continue;
+        }
+
+        seg_start = lo;
+        for (m = j - 1; m >= lo; m--)
+        {
+            Line *lm = &lines[m];
+
+            if (! lm->active)
+            {
+                continue;
+            }
+            if (lm->kind == LINE_LABEL || is_jump_op (lm->op) ||
+                op_is (lm, "inclsijmpi") || op_is (lm, "decgrijmpi"))
+            {
+                seg_start = next_active_index (m);
+                if (seg_start < 0 || seg_start > j)
+                {
+                    seg_start = m + 1;
+                }
+                break;
+            }
+        }
+
+        found = 0;
+        for (m = seg_start; m < j; m++)
+        {
+            if (m == ignore_write)
+            {
+                continue;
+            }
+            if (lines[m].active && lines[m].kind == LINE_INSTR &&
+                instr_writes_ireg (&lines[m], reg))
+            {
+                found = 1;
+                break;
+            }
+        }
+        if (! found)
+        {
+            return (0);
+        }
+    }
+    return (1);
+}
+
+/*
+ * 1 when every control flow path inside the region [header, back] from
+ * the header to the back edge passes through the line "blocked".
+ */
+static int line_dominates_back_edge (int header, int blocked, int back)
+{
+    char *visited = NULL;
+    int *stack = NULL;
+    int top = 0;
+    int reached = 0;
+
+    visited = (char *) xmalloc ((size_t) nlines);
+    memset (visited, 0, (size_t) nlines);
+    stack = (int *) xmalloc ((size_t) (nlines + 4) * sizeof (int));
+
+    visited[header] = 1;
+    stack[top++] = header;
+
+    while (top > 0 && ! reached)
+    {
+        int node = stack[--top];
+        Line *line = &lines[node];
+        int arg;
+
+        if (node == blocked)
+        {
+            continue;                     /* the wall: paths stop here */
+        }
+
+        if (line->kind == LINE_LABEL)
+        {
+            int nxt = next_active_index (node);
+
+            if (nxt >= 0 && nxt <= back)
+            {
+                if (nxt == back)
+                {
+                    reached = 1;
+                }
+                else if (! visited[nxt])
+                {
+                    visited[nxt] = 1;
+                    stack[top++] = nxt;
+                }
+            }
+            continue;
+        }
+
+        if (line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        if (op_is (line, "rts"))
+        {
+            continue;                     /* leaves the region */
+        }
+
+        if (op_is (line, "jmp"))
+        {
+            for (arg = 0; arg < line->argc; arg++)
+            {
+                if (instr_arg_is_label (line, arg))
+                {
+                    int target = find_label (line->args[arg]);
+
+                    if (target >= header && target <= back)
+                    {
+                        if (target == back)
+                        {
+                            reached = 1;
+                        }
+                        else if (! visited[target])
+                        {
+                            visited[target] = 1;
+                            stack[top++] = target;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        /* jmpi, inclsijmpi, decgrijmpi and plain instructions */
+        for (arg = 0; arg < line->argc; arg++)
+        {
+            if (instr_arg_is_label (line, arg))
+            {
+                int target = find_label (line->args[arg]);
+
+                if (target >= header && target <= back)
+                {
+                    if (target == back)
+                    {
+                        reached = 1;
+                    }
+                    else if (! visited[target])
+                    {
+                        visited[target] = 1;
+                        stack[top++] = target;
+                    }
+                }
+            }
+        }
+        {
+            int nxt = next_active_index (node);
+
+            if (nxt >= 0 && nxt <= back)
+            {
+                if (nxt == back)
+                {
+                    reached = 1;
+                }
+                else if (! visited[nxt])
+                {
+                    visited[nxt] = 1;
+                    stack[top++] = nxt;
+                }
+            }
+        }
+    }
+
+    free (visited);
+    free (stack);
+
+    return (! reached);
+}
+
+/* comparison and bitwise ops whose result is a 0/1 or mask flag */
+static int op_is_flag_op (const char *op)
+{
+    return (strcmp (op, "eqi") == 0 || strcmp (op, "neqi") == 0 ||
+            strcmp (op, "gri") == 0 || strcmp (op, "lsi") == 0 ||
+            strcmp (op, "greqi") == 0 || strcmp (op, "lseqi") == 0 ||
+            strcmp (op, "andi") == 0 || strcmp (op, "ori") == 0 ||
+            strcmp (op, "bandi") == 0 || strcmp (op, "bori") == 0 ||
+            strcmp (op, "bxori") == 0);
+}
+
+/* pure register-to-register ops which can be sunk to a loop exit */
+static int op_is_sinkable (const char *op)
+{
+    return (strcmp (op, "movi") == 0 ||
+            strcmp (op, "addi") == 0 || strcmp (op, "subi") == 0 ||
+            strcmp (op, "muli") == 0 || strcmp (op, "smuli") == 0 ||
+            strcmp (op, "andi") == 0 || strcmp (op, "ori") == 0 ||
+            strcmp (op, "bandi") == 0 || strcmp (op, "bori") == 0 ||
+            strcmp (op, "bxori") == 0 || strcmp (op, "noti") == 0 ||
+            strcmp (op, "eqi") == 0 || strcmp (op, "neqi") == 0 ||
+            strcmp (op, "gri") == 0 || strcmp (op, "lsi") == 0 ||
+            strcmp (op, "greqi") == 0 || strcmp (op, "lseqi") == 0);
+}
+
+typedef struct
+{
+    int reg;
+    long long value;
+} InvConst;
+
+/*
+ * Registers which hold the same constant for the whole function: loaded
+ * once with "loada <readonly constant>" before the first label of the
+ * function and never written afterwards.  The function must not contain
+ * opaque instructions and no label inside it may be referenced from
+ * outside, so the loads dominate every label of the function.  Returns
+ * the number of candidates; "*out" receives a malloc'd array the caller
+ * must free.
+ */
+static int compute_inv_consts (int start, int end, const int *readonly,
+                               const int *jit_region, InvConst **out)
+{
+    static int write_state[MAXREG];     /* 0 none, 1 constant, 2 other */
+    static long long write_value[MAXREG];
+    static int write_line[MAXREG];
+    InvConst *list = NULL;
+    int cap = 8;
+    int count = 0;
+    int first_label = -1;
+    int i;
+    int arg;
+
+    *out = NULL;
+    memset (write_state, 0, sizeof (write_state));
+
+    for (i = start + 1; i < end; i++)
+    {
+        Line *line = &lines[i];
+
+        if (! line->active)
+        {
+            continue;
+        }
+        if (jit_region != NULL && jit_region[i])
+        {
+            return (0);
+        }
+        if (line->kind == LINE_DIRECTIVE)
+        {
+            break;
+        }
+        if (line->kind == LINE_BLANK || line->kind == LINE_COMMENT)
+        {
+            continue;
+        }
+        if (line->kind == LINE_LABEL)
+        {
+            if (first_label < 0)
+            {
+                first_label = i;
+            }
+            continue;
+        }
+        if (line->pre != NULL || line->post != NULL)
+        {
+            return (0);
+        }
+        if (op_is (line, "intr0") && intr0_readonly (line))
+        {
+            continue;
+        }
+        if (aggr_opaque (line))
+        {
+            return (0);
+        }
+        for (arg = 0; arg < line->argc && arg < OPT_MAX_ARGS; arg++)
+        {
+            int reg;
+
+            if (! instr_arg_is_ireg (line, arg) ||
+                ! instr_arg_writes (line, arg))
+            {
+                continue;
+            }
+            reg = parse_register_token (line->args[arg]);
+            if (reg < 0 || reg >= MAXREG)
+            {
+                continue;
+            }
+            if (op_is (line, "loada") && arg == 2)
+            {
+                long long offset;
+                long long constant;
+                int sym = aggr_symbol_index (line->args[0]);
+
+                if (parse_number_token (line->args[1], &offset) &&
+                    offset == 0 && sym >= 0 && ! symbols[sym].ambiguous &&
+                    readonly != NULL && readonly[sym] &&
+                    data_const_value (line->args[0], &constant))
+                {
+                    if (write_state[reg] == 0)
+                    {
+                        write_state[reg] = 1;
+                        write_value[reg] = constant;
+                        write_line[reg] = i;
+                    }
+                    else
+                    {
+                        write_state[reg] = 2;
+                    }
+                    continue;
+                }
+            }
+            write_state[reg] = 2;
+        }
+    }
+
+    /* no label of the function may be reachable from outside */
+    for (i = start + 1; i < end; i++)
+    {
+        if (lines[i].active && lines[i].kind == LINE_LABEL &&
+            label_refs_outside (lines[i].op, start, end - 1))
+        {
+            return (0);
+        }
+    }
+
+    list = (InvConst *) xmalloc ((size_t) cap * sizeof (InvConst));
+
+    for (i = 0; i < MAXREG; i++)
+    {
+        int clean;
+        int j;
+
+        if (write_state[i] != 1)
+        {
+            continue;
+        }
+        if (first_label >= 0 && write_line[i] >= first_label)
+        {
+            continue;
+        }
+        /* the load must run on the fall through path from the function
+           entry: no label or branch between the entry and the load */
+        clean = 1;
+        for (j = start + 1; j < write_line[i]; j++)
+        {
+            if (! lines[j].active || lines[j].kind == LINE_BLANK ||
+                lines[j].kind == LINE_COMMENT)
+            {
+                continue;
+            }
+            if (lines[j].kind == LINE_LABEL ||
+                (lines[j].kind == LINE_INSTR && is_jump_op (lines[j].op)))
+            {
+                clean = 0;
+                break;
+            }
+        }
+        if (! clean)
+        {
+            continue;
+        }
+        if (count == cap)
+        {
+            cap *= 2;
+            list = (InvConst *) xrealloc (list, (size_t) cap *
+                                          sizeof (InvConst));
+        }
+        list[count].reg = i;
+        list[count].value = write_value[i];
+        count++;
+    }
+
+    *out = list;
+    return (count);
+}
+
 static int aggressive_constant_fold (void)
 {
     unsigned char known[MAXREG];
     long long value[MAXREG];
     int *readonly = NULL;
+    int *jit_region = NULL;
+    InvConst *inv_consts = NULL;
+    int inv_count = 0;
+    int inv_region = -1;
     int in_code = 0;
     int changed = 0;
     int i;
@@ -7327,6 +8083,8 @@ static int aggressive_constant_fold (void)
             readonly[i] = symbol_is_readonly (i);
         }
     }
+
+    jit_region = find_jit_region_mask ();
 
     memset (known, 0, sizeof (known));
     memset (value, 0, sizeof (value));
@@ -7375,7 +8133,37 @@ static int aggressive_constant_fold (void)
 
         if (line->kind == LINE_LABEL)
         {
+            int fstart;
+            int c;
+
             memset (known, 0, sizeof (known));
+
+            /*
+             * Seed the registers which hold a function invariant constant
+             * so that folding can see them across loop headers and joins.
+             * The entry label itself is not seeded: the constant loads sit
+             * below it and have not executed yet at the entry point.
+             */
+            fstart = function_start_containing (i);
+            if (fstart >= 0 && fstart < i &&
+                (jit_region == NULL || ! jit_region[i]))
+            {
+                if (fstart != inv_region)
+                {
+                    free (inv_consts);
+                    inv_consts = NULL;
+                    inv_count = compute_inv_consts (fstart,
+                                                    function_region_end (fstart),
+                                                    readonly, jit_region,
+                                                    &inv_consts);
+                    inv_region = fstart;
+                }
+                for (c = 0; c < inv_count; c++)
+                {
+                    known[inv_consts[c].reg] = 1;
+                    value[inv_consts[c].reg] = inv_consts[c].value;
+                }
+            }
             continue;
         }
 
@@ -7662,6 +8450,62 @@ static int aggressive_constant_fold (void)
             }
         }
 
+        /*
+         * "modi a, c, d" followed by "eqi d, zero, f" or "neqi d, zero, f"
+         * only tests whether the remainder is zero.  For a power of two
+         * divisor c this is the same test as "bandi a, c-1, d" followed by
+         * the comparison, because the low bit mask and the remainder agree
+         * on zero for every input.  The mask register must already hold
+         * c-1 and d must be dead after the comparison so the different
+         * remainder value for negative inputs cannot be observed.
+         */
+        if (strcmp (op, "modi") == 0 && line->argc >= 3 &&
+            b_known && b_value >= 2 && (b_value & (b_value - 1)) == 0 &&
+            (jit_region == NULL || ! jit_region[i]))
+        {
+            int nxt = next_active_index (i);
+
+            if (nxt >= 0 && (jit_region == NULL || ! jit_region[nxt]))
+            {
+                Line *consumer = &lines[nxt];
+                int a_reg = parse_register_token (line->args[0]);
+                int x_reg;
+                int z_reg;
+                int mask_reg;
+                char mask_buf[16];
+
+                if (consumer->kind == LINE_INSTR &&
+                    (op_is (consumer, "eqi") || op_is (consumer, "neqi")) &&
+                    consumer->argc >= 3 &&
+                    consumer->pre == NULL && consumer->post == NULL &&
+                    ! consumer->inline_body)
+                {
+                    x_reg = parse_register_token (consumer->args[0]);
+                    z_reg = parse_register_token (consumer->args[1]);
+
+                    if (x_reg == d_reg && z_reg >= 0 && known[z_reg] &&
+                        value[z_reg] == 0)
+                    {
+                        mask_reg = aggr_find_constant_reg (known, value,
+                                                           b_value - 1);
+                        if (mask_reg >= 0 && mask_reg != d_reg &&
+                            mask_reg != a_reg &&
+                            reg_dead_at (next_active_index (nxt), d_reg))
+                        {
+                            snprintf (mask_buf, sizeof (mask_buf), "%d",
+                                      mask_reg);
+                            strcpy (line->op, "bandi");
+                            strcpy (line->args[1], mask_buf);
+                            aggr_rewrite_line (line);
+                            known[d_reg] = 0;
+                            changed = 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
 identity_or_unknown:
         /* algebraic identities which avoid a full constant materialisation */
         {
@@ -7829,6 +8673,8 @@ identity_or_unknown:
         known[d_reg] = 0;
     }
 
+    free (inv_consts);
+    free (jit_region);
     free (readonly);
     return (changed);
 }
@@ -8331,10 +9177,612 @@ static int aggressive_dead_code (void)
     return (removed);
 }
 
-static void optimize_aggressive (void)
+/*
+ * Rewrite the classic compiler diamond
+ *
+ *     jmpi  c, :L_if
+ *     jmp   :L_else
+ *   :L_if   <if body>
+ *     jmp   :L_end
+ *   :L_else <else body>
+ *   :L_end
+ *
+ * so that the else body falls through and the if body is reached by the
+ * taken branch.  This removes one unconditional jump from every execution
+ * of the statement.  The else body must be straight line code without
+ * labels or jumps and :L_else must not be referenced anywhere else.
+ */
+static int aggressive_flip_if_else (void)
 {
-    int round;
+    int *jit_region = find_jit_region_mask ();
+    int changed = 0;
+    int i;
 
+    for (i = 0; i < nlines; i++)
+    {
+        Line *cond_line = &lines[i];
+        Line *jmp_else;
+        Line *if_label;
+        Line *else_jmp;
+        Line *else_label;
+        const char *if_name;
+        const char *else_name;
+        const char *end_name;
+        char *body_copy = NULL;
+        int q;
+        int r;
+        int s;
+        int t;
+        int u;
+        int b;
+        int ok;
+
+        if (! cond_line->active || cond_line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        if (jit_region != NULL && jit_region[i])
+        {
+            continue;
+        }
+        if (! op_is (cond_line, "jmpi") || cond_line->argc < 2 ||
+            ! instr_arg_is_label (cond_line, 1) ||
+            cond_line->pre != NULL || cond_line->post != NULL)
+        {
+            continue;
+        }
+        if_name = cond_line->args[1];
+
+        q = next_active_index (i);
+        if (q < 0)
+        {
+            continue;
+        }
+        jmp_else = &lines[q];
+        if (jmp_else->kind != LINE_INSTR || ! op_is (jmp_else, "jmp") ||
+            jmp_else->argc != 1 || ! instr_arg_is_label (jmp_else, 0) ||
+            jmp_else->pre != NULL || jmp_else->post != NULL)
+        {
+            continue;
+        }
+        else_name = jmp_else->args[0];
+
+        r = next_active_index (q);
+        if (r < 0)
+        {
+            continue;
+        }
+        if_label = &lines[r];
+        if (if_label->kind != LINE_LABEL ||
+            strcmp (if_label->op, if_name) != 0)
+        {
+            continue;
+        }
+
+        /* locate :L_else after the if body */
+        t = -1;
+        for (b = r + 1; b < nlines; b++)
+        {
+            if (lines[b].active && lines[b].kind == LINE_LABEL)
+            {
+                if (strcmp (lines[b].op, else_name) == 0)
+                {
+                    t = b;
+                    break;
+                }
+            }
+        }
+        if (t < 0)
+        {
+            continue;
+        }
+        else_label = &lines[t];
+
+        /* the if body must end with "jmp :L_end" right before :L_else */
+        s = prev_active_index (t);
+        if (s < 0 || s <= r)
+        {
+            continue;
+        }
+        else_jmp = &lines[s];
+        if (else_jmp->kind != LINE_INSTR || ! op_is (else_jmp, "jmp") ||
+            else_jmp->argc != 1 || ! instr_arg_is_label (else_jmp, 0) ||
+            else_jmp->pre != NULL || else_jmp->post != NULL)
+        {
+            continue;
+        }
+        end_name = else_jmp->args[0];
+        if (strcmp (end_name, if_name) == 0 ||
+            strcmp (end_name, else_name) == 0)
+        {
+            continue;
+        }
+
+        /* the else body ends at the next label, which must be :L_end */
+        u = -1;
+        for (b = t + 1; b < nlines; b++)
+        {
+            if (lines[b].active && lines[b].kind == LINE_LABEL)
+            {
+                u = b;
+                break;
+            }
+        }
+        if (u < 0 || strcmp (lines[u].op, end_name) != 0)
+        {
+            continue;
+        }
+        if (jit_region != NULL)
+        {
+            for (b = i; b <= u; b++)
+            {
+                if (jit_region[b])
+                {
+                    goto next_candidate;
+                }
+            }
+        }
+
+        /* :L_else must have exactly one reference: the jump we remove */
+        if (count_label_refs (else_name) != 1)
+        {
+            continue;
+        }
+        for (b = 0; b < nlines; b++)
+        {
+            Line *lb = &lines[b];
+
+            if (! lb->active || b == q)
+            {
+                continue;
+            }
+            if ((lb->pre != NULL && text_mentions_name (lb->pre, else_name)) ||
+                (lb->replace != NULL &&
+                 text_mentions_name (lb->replace, else_name)) ||
+                (lb->post != NULL &&
+                 text_mentions_name (lb->post, else_name)))
+            {
+                goto next_candidate;
+            }
+        }
+
+        /* the else body must be straight line code which can be copied */
+        ok = 1;
+        for (b = t + 1; b < u; b++)
+        {
+            Line *lb = &lines[b];
+
+            if (! lb->active)
+            {
+                if (lb->kind == LINE_BLANK || lb->kind == LINE_COMMENT)
+                {
+                    continue;
+                }
+                ok = 0;
+                break;
+            }
+            if (lb->kind != LINE_INSTR)
+            {
+                ok = 0;
+                break;
+            }
+            if (lb->pre != NULL || lb->post != NULL || lb->inline_body ||
+                is_jump_op (lb->op) || op_is (lb, "inclsijmpi") ||
+                op_is (lb, "decgrijmpi"))
+            {
+                ok = 0;
+                break;
+            }
+        }
+        if (! ok)
+        {
+            continue;
+        }
+
+        /* build the copy of the else body plus the jump to :L_end */
+        {
+            int len = 0;
+
+            for (b = t + 1; b < u; b++)
+            {
+                if (lines[b].active && lines[b].kind == LINE_INSTR)
+                {
+                    const char *text = (lines[b].replace != NULL) ?
+                                       lines[b].replace : lines[b].text;
+                    len += (int) strlen (text) + 1;
+                }
+            }
+            len += (int) strlen (end_name) + 16;
+            body_copy = (char *) xmalloc ((size_t) len + 1);
+            body_copy[0] = '\0';
+            for (b = t + 1; b < u; b++)
+            {
+                if (lines[b].active && lines[b].kind == LINE_INSTR)
+                {
+                    const char *text = (lines[b].replace != NULL) ?
+                                       lines[b].replace : lines[b].text;
+                    strcat (body_copy, text);
+                    strcat (body_copy, "\n");
+                }
+            }
+            strcat (body_copy, "jmp ");
+            strcat (body_copy, end_name);
+        }
+
+        /*
+         * Apply: the else body falls through from the unconditional jump,
+         * the if body keeps its label but loses its trailing jump.
+         */
+        free (jmp_else->replace);
+        jmp_else->replace = body_copy;
+        body_copy = NULL;
+        else_jmp->active = 0;
+        else_label->active = 0;
+        for (b = t + 1; b < u; b++)
+        {
+            lines[b].active = 0;
+        }
+        changed = 1;
+
+next_candidate:
+        free (body_copy);
+    }
+
+    free (jit_region);
+    return (changed);
+}
+
+/*
+ * Hoist a loop invariant flag computation out of a single entry loop.
+ *
+ *     preheader:
+ *   :L          <body which reads a and b>
+ *               op   a, b, f
+ *               jmpi f, :M
+ *               ...
+ *               jmpi/jmp ... :L
+ *
+ * becomes
+ *
+ *     preheader:
+ *               op   a, b, k        <- fresh register k
+ *   :L          ...
+ *               jmpi k, :M
+ *
+ * The operands must not be written inside the region, every read of the
+ * destination must be dominated by a write in the same segment (except the
+ * branch which is rewritten), and the destination must be dead where the
+ * region is left.
+ */
+static int aggressive_hoist_invariants (void)
+{
+    int *jit_region = find_jit_region_mask ();
+    int changed = 0;
+    int i;
+
+    recompute_used_regs ();
+
+    for (i = 0; i < nlines; i++)
+    {
+        Line *back_line = &lines[i];
+        int header;
+        int b = i;
+        int p;
+        int targ_arg;
+
+        if (! back_line->active || back_line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        if (op_is (back_line, "jmpi"))
+        {
+            targ_arg = 1;
+        }
+        else if (op_is (back_line, "jmp"))
+        {
+            targ_arg = 0;
+        }
+        else
+        {
+            continue;
+        }
+        if (back_line->argc <= targ_arg ||
+            ! instr_arg_is_label (back_line, targ_arg))
+        {
+            continue;
+        }
+        header = find_label (back_line->args[targ_arg]);
+        if (header < 0 || header >= b)
+        {
+            continue;
+        }
+        if (! region_is_selfcontained (header, b, jit_region))
+        {
+            continue;
+        }
+
+        for (p = next_active_index (header); p >= 0 && p < b;
+             p = next_active_index (p))
+        {
+            Line *op_line = &lines[p];
+            Line *jmpi_line;
+            int a_reg;
+            int b_reg;
+            int dst_reg;
+            int p2;
+            int j;
+            int k;
+            char hoist_buf[4 * OPT_ARG_MAX + 16];
+            int ok;
+
+            if (op_line->kind != LINE_INSTR || op_line->argc != 3 ||
+                ! op_is_flag_op (op_line->op) || op_line->inline_body ||
+                op_line->replace != NULL)
+            {
+                continue;
+            }
+            a_reg = parse_register_token (op_line->args[0]);
+            b_reg = parse_register_token (op_line->args[1]);
+            dst_reg = parse_register_token (op_line->args[2]);
+            if (a_reg < 0 || b_reg < 0 || dst_reg < 0 ||
+                dst_reg == a_reg || dst_reg == b_reg)
+            {
+                continue;
+            }
+
+            p2 = next_active_index (p);
+            if (p2 < 0 || p2 > b)
+            {
+                continue;
+            }
+            jmpi_line = &lines[p2];
+            if (jmpi_line->kind != LINE_INSTR || ! op_is (jmpi_line, "jmpi") ||
+                jmpi_line->argc < 1 ||
+                jmpi_line->pre != NULL || jmpi_line->post != NULL ||
+                parse_register_token (jmpi_line->args[0]) != dst_reg)
+            {
+                continue;
+            }
+
+            /* the operands must not be written inside the region */
+            ok = 1;
+            for (j = header; j <= b && ok; j++)
+            {
+                if (! lines[j].active || lines[j].kind != LINE_INSTR)
+                {
+                    continue;
+                }
+                if (instr_writes_ireg (&lines[j], a_reg) ||
+                    instr_writes_ireg (&lines[j], b_reg))
+                {
+                    ok = 0;
+                }
+            }
+            if (! ok)
+            {
+                continue;
+            }
+
+            /* reads of the destination must be segment dominated */
+            if (! region_reads_domestic (header, b, dst_reg, p2, -1))
+            {
+                continue;
+            }
+
+            /* the destination must be dead where the region is left */
+            ok = 1;
+            if (op_is (back_line, "jmpi"))
+            {
+                int ft = next_active_index (b);
+
+                if (ft >= 0 && ! reg_dead_at (ft, dst_reg))
+                {
+                    ok = 0;
+                }
+            }
+            for (j = header; j <= b && ok; j++)
+            {
+                Line *lj = &lines[j];
+                int arg;
+
+                if (! lj->active || lj->kind != LINE_INSTR)
+                {
+                    continue;
+                }
+                for (arg = 0; arg < lj->argc; arg++)
+                {
+                    if (instr_arg_is_label (lj, arg))
+                    {
+                        int target = find_label (lj->args[arg]);
+
+                        if (target >= 0 && (target < header || target > b) &&
+                            ! reg_dead_at (target, dst_reg))
+                        {
+                            ok = 0;
+                        }
+                    }
+                }
+            }
+            if (! ok)
+            {
+                continue;
+            }
+
+            /* allocate a fresh register for the hoisted result */
+            k = -1;
+            for (j = 0; j < MAXREG; j++)
+            {
+                if (! used_regs[j])
+                {
+                    k = j;
+                    break;
+                }
+            }
+            if (k < 0)
+            {
+                continue;
+            }
+            used_regs[k] = 1;
+
+            if (lines[header].pre != NULL || lines[header].post != NULL ||
+                lines[header].replace != NULL)
+            {
+                continue;
+            }
+
+            snprintf (hoist_buf, sizeof (hoist_buf), "%s %s, %s, %d",
+                      op_line->op, op_line->args[0], op_line->args[1], k);
+            lines[header].pre = xstrdup (hoist_buf);
+            op_line->active = 0;
+            snprintf (jmpi_line->args[0], OPT_ARG_MAX, "%d", k);
+            aggr_rewrite_line (jmpi_line);
+            changed = 1;
+        }
+    }
+
+    free (jit_region);
+    return (changed);
+}
+
+/*
+ * Sink a loop invariant computation below the single exit of a loop so it
+ * only runs when the loop is left:
+ *
+ *   :L   ... p:  op s1, s2, d  ...
+ *        jmpi c, :L
+ *   end: ...                     ->  jmpi c, :L  with post "op ..."
+ *
+ * The instruction must dominate the back edge, its sources must not be
+ * written between it and the back edge, no later instruction may write the
+ * destination, and every read of the destination inside the loop must be
+ * dominated by another write in the same segment.
+ */
+static int aggressive_sink_exit_moves (void)
+{
+    int *jit_region = find_jit_region_mask ();
+    int changed = 0;
+    int i;
+
+    for (i = 0; i < nlines; i++)
+    {
+        Line *back_line = &lines[i];
+        int header;
+        int b = i;
+        int p;
+
+        if (! back_line->active || back_line->kind != LINE_INSTR)
+        {
+            continue;
+        }
+        /* the single exit must be the fall through of a conditional
+           back edge */
+        if (! op_is (back_line, "jmpi") || back_line->argc < 2 ||
+            ! instr_arg_is_label (back_line, 1))
+        {
+            continue;
+        }
+        header = find_label (back_line->args[1]);
+        if (header < 0 || header >= b)
+        {
+            continue;
+        }
+        if (back_line->post != NULL || back_line->pre != NULL)
+        {
+            continue;
+        }
+        if (! region_is_selfcontained (header, b, jit_region))
+        {
+            continue;
+        }
+        if (! region_has_no_external_jumps (header, b))
+        {
+            continue;
+        }
+
+        for (p = next_active_index (header); p >= 0 && p < b;
+             p = next_active_index (p))
+        {
+            Line *sink = &lines[p];
+            int dst_reg;
+            int src0_reg;
+            int src1_reg = -1;
+            int ok = 1;
+            int j;
+
+            if (sink->kind != LINE_INSTR || ! op_is_sinkable (sink->op) ||
+                sink->inline_body || sink->replace != NULL)
+            {
+                continue;
+            }
+            if (sink->argc == 2)
+            {
+                src0_reg = parse_register_token (sink->args[0]);
+                dst_reg = parse_register_token (sink->args[1]);
+            }
+            else if (sink->argc == 3)
+            {
+                src0_reg = parse_register_token (sink->args[0]);
+                src1_reg = parse_register_token (sink->args[1]);
+                dst_reg = parse_register_token (sink->args[2]);
+            }
+            else
+            {
+                continue;
+            }
+            if (dst_reg < 0 || src0_reg < 0 || dst_reg == src0_reg ||
+                (src1_reg >= 0 && dst_reg == src1_reg))
+            {
+                continue;
+            }
+
+            /* the instruction must run on every path to the back edge */
+            if (! line_dominates_back_edge (header, p, b))
+            {
+                continue;
+            }
+
+            /* reads of the destination inside the loop must be dominated
+               by a write other than the sunk instruction */
+            if (! region_reads_domestic (header, b, dst_reg, -1, p))
+            {
+                continue;
+            }
+
+            /* nothing between the instruction and the back edge may
+               overwrite the sources or the destination */
+            for (j = p + 1; j <= b && ok; j++)
+            {
+                if (! lines[j].active || lines[j].kind != LINE_INSTR)
+                {
+                    continue;
+                }
+                if (instr_writes_ireg (&lines[j], dst_reg) ||
+                    instr_writes_ireg (&lines[j], src0_reg) ||
+                    (src1_reg >= 0 &&
+                     instr_writes_ireg (&lines[j], src1_reg)))
+                {
+                    ok = 0;
+                }
+            }
+            if (! ok)
+            {
+                continue;
+            }
+
+            back_line->post = xstrdup (sink->text);
+            sink->active = 0;
+            changed = 1;
+            break;              /* one sink per back edge per call */
+        }
+    }
+
+    free (jit_region);
+    return (changed);
+}
+
+/* materialise pending transformations and refresh derived tables */
+static void aggressive_rebuild (void)
+{
     if (materialize_transformations ())
     {
         build_function_starts ();
@@ -8342,11 +9790,26 @@ static void optimize_aggressive (void)
         compute_recursive_functions ();
         recompute_used_regs ();
     }
+}
+
+static void optimize_aggressive (void)
+{
+    int round;
+
+    build_function_starts ();
+
+    aggressive_rebuild ();
 
     for (round = 0; round < 3; round++)
     {
         int changed = 0;
 
+        changed |= aggressive_flip_if_else ();
+        aggressive_rebuild ();
+        changed |= aggressive_hoist_invariants ();
+        aggressive_rebuild ();
+        changed |= aggressive_sink_exit_moves ();
+        aggressive_rebuild ();
         changed |= aggressive_constant_fold ();
         changed |= aggressive_copy_propagate ();
         changed |= (aggressive_dead_code () > 0);
