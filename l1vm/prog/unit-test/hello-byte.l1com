@@ -1,0 +1,30 @@
+// hello-byte.l1com
+// Copy string to byte array
+//
+#include <intr-func.l1h>
+(main func)
+	#var ~ main
+	(set int64 1 zero 0)
+	(set int64 1 one~ 1)
+	(set string 13 hellostr~ "Hello world!")
+	(set byte 13 hellobyte~)
+	(set int64 1 Phellobyte~ 0)
+	(set int64 1 stringmod~ 0)
+	(set byte 1 char~ 0)
+
+    (stringmod~ :string_init !)
+
+    (hellobyte~ Phellobyte~ pointer)
+    (Phellobyte~ hellostr~ :string_copy !)
+
+	(hellobyte~ [ zero ] char~ :=)
+	(char~ :print_i !)
+	(:print_n !)
+
+	(hellobyte~ [ one~ ] char~ :=)
+	(char~ :print_i !)
+	(:print_n !)
+
+	(zero :exit !)
+(funcend)
+#include <string.l1h>
