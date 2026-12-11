@@ -11078,9 +11078,8 @@ static void check_file_ending (char *name)
 static void read_input (const char *filename)
 {
     FILE *file;
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t len;
+    char line[OPT_LINE_MAX];
+    size_t len;
 
     file = fopen (filename, "r");
     if (file == NULL)
@@ -11090,8 +11089,9 @@ static void read_input (const char *filename)
         exit (1);
     }
 
-    while ((len = getline (&line, &cap, file)) != -1)
+    while (fgets (line, sizeof (line), file) != NULL)
     {
+        len = strlen (line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
         {
             line[len - 1] = '\0';
@@ -11100,7 +11100,6 @@ static void read_input (const char *filename)
         add_line (line);
     }
 
-    free (line);
     fclose (file);
 }
 
