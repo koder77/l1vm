@@ -30,11 +30,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -2754,16 +2754,23 @@ static int l1_run_with_timeout(const char *cmd, SB *out, long timeout_ms,
     setpgid(pid, pid);
     sb_reset(out);
     for (;;) {
-        struct pollfd pf = { .fd = pfd[0], .events = POLLIN };
+        fd_set rfds;
+        struct timeval tv;
         long long now = l1_now_ms();
         long remaining = (long)(deadline - now);
         int r;
-        if (remaining > 2147483000)
-            remaining = 2147483000;
-        if (remaining <= 0)
+        if (remaining <= 0) {
             r = 0;
-        else
-            r = poll(&pf, 1, (int)remaining);
+        } else if (pfd[0] < 0 || pfd[0] >= FD_SETSIZE) {
+            /* fd out of range for select(); treat as timeout */
+            r = 0;
+        } else {
+            FD_ZERO(&rfds);
+            FD_SET(pfd[0], &rfds);
+            tv.tv_sec = remaining / 1000;
+            tv.tv_usec = (suseconds_t)((remaining % 1000) * 1000);
+            r = select(pfd[0] + 1, &rfds, NULL, NULL, &tv);
+        }
         if (r < 0 && errno == EINTR)
             continue;
         if (r <= 0) {
