@@ -1,0 +1,120 @@
+// raylib_test_graphics.l1com
+//
+// Marker-based 2D-graphics / render-loop test for the raylib module.
+//
+// This test REQUIRES a working display / OpenGL context (it creates a window
+// and issues draw calls).  The runner probes GL health first and SKIPs this
+// test when no display or a wedged GLX is detected, so it is headless-CI safe.
+//
+// It runs one render frame (begin_drawing / clear_background / draw_rectangle
+// / draw_circle / draw_text / draw_fps / end_drawing / swap_screen_buffer) and
+// prints "KEY=value" markers plus a final GRAPHICS_OK.  The runner checks for
+// the markers and the exit status.
+//
+// NOTE: deliberately does NOT install a trace callback / set_trace_log_level
+// before init_window; raylib's INFO banner is present in the output and the
+// runner matches markers rather than an exact stream.
+//
+// Build:
+//     l1pre raylib_test_graphics.l1com raylib_test_graphics.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_graphics.pre.l1com
+// Run:
+//     l1vm raylib_test_graphics.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- window size -----
+(set int64 1 t_ww 640)
+(set int64 1 t_wh 480)
+(set int64 1 init_ret -1)
+(set int64 1 fps_val -1)
+
+// ----- drawing coordinates / scalars -----
+(set int64 1 t_x 50)
+(set int64 1 t_y 50)
+(set int64 1 t_w 120)
+(set int64 1 t_h 90)
+(set int64 1 t_cx 320)
+(set int64 1 t_cy 240)
+(set double 1 t_r 45.0)
+(set int64 1 t_fontsize 20)
+(set int64 1 t_fpsx 10)
+(set int64 1 t_fpsy 10)
+(set int64 1 t_targetfps 60)
+
+// ----- color (rgba) -----
+(set byte 4 t_color 255 128 0 255)
+(set int64 1 P_color 0)
+
+// ----- strings -----
+(set string s t_title "raylib graphics test")
+(set int64 1 P_title 0)
+(set string s t_gtext "raylib graphics test")
+(set int64 1 P_gtext 0)
+
+// ----- output markers -----
+(set string s lbl_init "GRAPHICS_WINDOW_INIT=")
+(set string s lbl_fps "GRAPHICS_FPS=")
+(set string s lbl_ops "GRAPHICS_OPS_DONE")
+(set string s lbl_ok "GRAPHICS_OK")
+
+(main func)
+    (t_color P_color pointer)
+    (t_title P_title pointer)
+    (t_gtext P_gtext pointer)
+
+    // ----- operations (no prints interleaved) -----
+    (zero :raylib_init !)
+    (:l1t_nop !)
+    (t_ww t_wh P_title :raylib_init_window !)
+    (init_ret stpopi)
+    (:l1t_nop !)
+    (t_targetfps :raylib_set_target_fps !)
+    (:l1t_nop !)
+    // ----- one render frame -----
+    (:raylib_begin_drawing !)
+    (:l1t_nop !)
+    (P_color :raylib_clear_background !)
+    (:l1t_nop !)
+    (t_x t_y t_w t_h P_color :raylib_draw_rectangle !)
+    (:l1t_nop !)
+    (t_cx t_cy t_r P_color :raylib_draw_circle !)
+    (:l1t_nop !)
+    (P_gtext t_x t_y t_fontsize P_color :raylib_draw_text !)
+    (:l1t_nop !)
+    (t_fpsx t_fpsy :raylib_draw_fps !)
+    (:l1t_nop !)
+    (:raylib_end_drawing !)
+    (:l1t_nop !)
+    (:raylib_swap_screen_buffer !)
+    (:l1t_nop !)
+    (:raylib_poll_input_events !)
+    (:l1t_nop !)
+    (zero :raylib_get_fps !)
+    (fps_val stpopi)
+    (:l1t_nop !)
+    (:raylib_close_window !)
+    (:l1t_nop !)
+
+    // ----- report markers -----
+    (lbl_init :l1t_print_s !)
+    (init_ret :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_fps :l1t_print_s !)
+    (fps_val :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ops :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ok :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

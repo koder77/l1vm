@@ -1,0 +1,16 @@
+trace_count_after_save=1
+trace_level=3
+trace_count_after_clear=0
+set_load_response=1
+load_via_callback=STAGED RESPONSE
+load_request_first=1
+load_request_second=0
+save_text_via_callback=1
+save_text_request=1
+save_text_captured=CAPTURED TEXT
+save_data_via_callback=1
+save_data_request_size=6
+save_data_captured=HELLO
+load_data_request=0
+stage_audio_accepted=6
+audio_stage_count=6

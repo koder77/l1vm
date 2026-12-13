@@ -1,0 +1,306 @@
+// raylib_test_files.l1com
+//
+// Deterministic file-system and path-helper tests for the raylib module.
+//
+// The module sandboxes every file path under $HOME/l1vm/ (see
+// vm/modules/file/file-sandbox.c).  Relative names are therefore resolved
+// inside the sandbox root, and even "absolute" names get that prefix prepended.
+// This test is fully self-contained: it creates its own files (ft_*.txt /
+// ft_dir), exercises the API on them and removes them again, so it can be run
+// repeatedly against a clean sandbox.
+//
+// Functions deliberately NOT checked here (covered by the API smoke test):
+//   is_file_name_valid   - sandbox always prepends '/', raylib rejects it
+//   file_rename          - 2nd argument is not sandboxed (CWD-relative)
+//   is_path_absolute     - sandboxed path is always absolute
+//   get_directory_path / get_prev_directory_path / get_working_directory /
+//   get_application_directory - output contains the (machine specific) root
+//   get_file_mod_time    - timestamp, non-deterministic
+//   is_file_hidden / is_file_dropped - file-system / drag-drop state dependent
+//
+// Build:
+//     l1pre raylib_test_files.l1com raylib_test_files.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_files.pre.l1com
+// Run:
+//     l1vm raylib_test_files.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- input strings -----
+(set string s in_ext "archive.tar.gz")
+(set string s in_name "dir/file.txt")
+(set string s in_png "photo.png")
+(set string s in_extpng "png")
+(set string s in_extjpg "jpg")
+(set string s in_exist "ft_exist.txt")
+(set string s in_missing "ft_missing.txt")
+(set string s in_txt "hello file world")
+(set string s in_copy "ft_copy.txt")
+(set string s in_moved "ft_moved.txt")
+(set string s in_dir "ft_dir")
+(set string s in_needle "file")
+(set string s in_repl "FILE")
+(set string s in_dot ".")
+
+// ----- output buffer for load_file_text -----
+(set byte 64 out1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+
+// ----- labels -----
+(set string s lbl_ext "get_file_extension=")
+(set string s lbl_name "get_file_name=")
+(set string s lbl_noeext "get_file_name_without_ext=")
+(set string s lbl_extmatch "is_file_extension(png,png)=")
+(set string s lbl_extnomatch "is_file_extension(png,jpg)=")
+(set string s lbl_save "save_file_text=")
+(set string s lbl_exists "file_exists(created)=")
+(set string s lbl_notexists "file_exists(missing)=")
+(set string s lbl_len "get_file_length=")
+(set string s lbl_isfile "is_path_file=")
+(set string s lbl_isdir "is_path_directory(on file)=")
+(set string s lbl_load "load_file_text=")
+(set string s lbl_find "file_text_find_index=")
+(set string s lbl_replace "file_text_replace=")
+(set string s lbl_load2 "load_file_text(after replace)=")
+(set string s lbl_mkdir "make_directory=")
+(set string s lbl_direxists "directory_exists=")
+(set string s lbl_copy "file_copy=")
+(set string s lbl_copyexists "file_exists(copy)=")
+(set string s lbl_move "file_move=")
+(set string s lbl_moveexists "file_exists(moved)=")
+(set string s lbl_chdir "change_directory=")
+(set string s lbl_rm_moved "file_remove(moved)=")
+(set string s lbl_rm_exist "file_remove(created)=")
+(set string s lbl_rm_dir "file_remove(dir)=")
+
+// ----- pointers -----
+(set int64 1 Pin_ext 0)
+(set int64 1 Pin_name 0)
+(set int64 1 Pin_png 0)
+(set int64 1 Pin_extpng 0)
+(set int64 1 Pin_extjpg 0)
+(set int64 1 Pin_exist 0)
+(set int64 1 Pin_missing 0)
+(set int64 1 Pin_txt 0)
+(set int64 1 Pin_copy 0)
+(set int64 1 Pin_moved 0)
+(set int64 1 Pin_dir 0)
+(set int64 1 Pin_needle 0)
+(set int64 1 Pin_repl 0)
+(set int64 1 Pin_dot 0)
+(set int64 1 Pin_out1 0)
+
+// ----- scalars -----
+(set int64 1 one 1)
+(set int64 1 res_i 0)
+
+(main func)
+    (zero :raylib_init !)
+    // route raylib trace messages (FILEIO INFO/WARNING with sandbox paths)
+    // into the module ring buffer so stdout stays deterministic
+    (:l1t_nop !)
+    (one :raylib_set_trace_log_callback !)
+
+    (in_ext Pin_ext pointer)
+    (in_name Pin_name pointer)
+    (in_png Pin_png pointer)
+    (in_extpng Pin_extpng pointer)
+    (in_extjpg Pin_extjpg pointer)
+    (in_exist Pin_exist pointer)
+    (in_missing Pin_missing pointer)
+    (in_txt Pin_txt pointer)
+    (in_copy Pin_copy pointer)
+    (in_moved Pin_moved pointer)
+    (in_dir Pin_dir pointer)
+    (in_needle Pin_needle pointer)
+    (in_repl Pin_repl pointer)
+    (in_dot Pin_dot pointer)
+    (out1 Pin_out1 pointer)
+
+    // ----- best-effort cleanup of leftovers from an earlier crashed run -----
+    (Pin_exist :raylib_file_remove !)
+    (Pin_copy :raylib_file_remove !)
+    (Pin_moved :raylib_file_remove !)
+    (Pin_dir :raylib_file_remove !)
+
+    // ----- pure path helpers -----
+    (lbl_ext :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_ext Pin_out1 :raylib_get_file_extension !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    (lbl_name :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_name Pin_out1 :raylib_get_file_name !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    (lbl_noeext :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_name Pin_out1 :raylib_get_file_name_without_ext !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    (lbl_extmatch :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_png Pin_extpng :raylib_is_file_extension !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_extnomatch :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_png Pin_extjpg :raylib_is_file_extension !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ----- create a file with known content -----
+    (lbl_save :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_txt :raylib_save_file_text !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_exists :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist :raylib_file_exists !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_notexists :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_missing :raylib_file_exists !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_len :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist :raylib_get_file_length !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_isfile :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist :raylib_is_path_file !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_isdir :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist :raylib_is_path_directory !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_load :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_out1 :raylib_load_file_text !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    (lbl_find :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_needle :raylib_file_text_find_index !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_replace :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_needle Pin_repl :raylib_file_text_replace !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_load2 :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_out1 :raylib_load_file_text !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ----- directory handling -----
+    (lbl_mkdir :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_dir :raylib_make_directory !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_direxists :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_dir :raylib_directory_exists !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ----- copy / move (both arguments are sandboxed) -----
+    (lbl_copy :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist Pin_copy :raylib_file_copy !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_copyexists :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_copy :raylib_file_exists !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_move :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_copy Pin_moved :raylib_file_move !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_moveexists :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_moved :raylib_file_exists !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_chdir :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_dot :raylib_change_directory !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ----- cleanup: remove everything we created -----
+    (lbl_rm_moved :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_moved :raylib_file_remove !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_rm_exist :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_exist :raylib_file_remove !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (lbl_rm_dir :l1t_print_s !)
+    (:l1t_nop !)
+    (Pin_dir :raylib_file_remove !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

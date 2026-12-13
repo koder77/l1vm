@@ -1,0 +1,363 @@
+// raylib_test_cpu.l1com
+//
+// Deterministic CPU-side tests: pure text, color and collision helpers that
+// do not need a window, GPU or audio device.  Every result is printed on its
+// own line and compared against raylib_test_cpu.expected by run-tests.sh.
+//
+// Build:
+//     l1pre raylib_test_cpu.l1com raylib_test_cpu.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_cpu.pre.l1com
+// Run:
+//     l1vm raylib_test_cpu.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- input strings -----
+(set string s in_hello "Hello")
+(set string s in_helloworld "Hello World")
+(set string s in_world "World")
+(set string s in_l1vm "L1VM")
+(set string s in_x "X")
+(set string s in_abc "abc")
+(set string s in_abd "abd")
+(set string s in_num "42")
+(set string s in_flt "3.5")
+(set string s in_email "user@example.com")
+(set string s in_at "@")
+(set string s in_dot ".")
+(set string s in_brk "[at]")
+(set string s in_spaces "a b  c")
+(set string s in_hw_u "hello_world")
+
+// ----- output buffers (functions write NUL-terminated strings here) -----
+(set byte 128 out1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 128 out8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 16 out_utf8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+
+// color (4 bytes rgba) and rect/point structs (doubles, F8 each)
+(set byte 4 col_red 255 0 0 255)
+(set byte 4 col_blue 0 0 255 255)
+(set double 2 pt_in 50.0 50.0)
+(set double 2 pt_out 250.0 250.0)
+(set double 4 rec_a 0.0 0.0 100.0 100.0)
+(set double 4 rec_b 50.0 50.0 100.0 100.0)
+(set double 4 rec_c 200.0 200.0 10.0 10.0)
+
+// labels
+(set string s lbl_len "text_length(Hello)=")
+(set string s lbl_up "text_to_upper(Hello)=")
+(set string s lbl_low "text_to_lower(Hello)=")
+(set string s lbl_repl "text_replace(Hello World,World,L1VM)=")
+(set string s lbl_sub "text_subtext(Hello World,6,5)=")
+(set string s lbl_ins "text_insert(Hello,X,5)=")
+(set string s lbl_toint "text_to_integer(42)=")
+(set string s lbl_toflt "text_to_float(3.5)=")
+(set string s lbl_eq1 "text_is_equal(abc,abc)=")
+(set string s lbl_eq2 "text_is_equal(abc,abd)=")
+(set string s lbl_find "text_find_index(Hello World,World)=")
+(set string s lbl_between "text_replace_between(email)=")
+(set string s lbl_camel "text_to_camel(hello_world)=")
+(set string s lbl_pascal "text_to_pascal(hello_world)=")
+(set string s lbl_snake "text_to_snake(Hello World)=")
+(set string s lbl_nospace "text_remove_spaces(a b  c)=")
+(set string s lbl_cp "get_codepoint(X)=")
+(set string s lbl_cpc "get_codepoint_count(Hello)=")
+(set string s lbl_utf8 "codepoint_to_utf8(65)=")
+(set string s lbl_colint "color_to_int(red)=")
+(set string s lbl_hit "check_collision_point_rec(in,rec_a)=")
+(set string s lbl_miss "check_collision_point_rec(out,rec_c)=")
+(set string s lbl_recs "check_collision_recs(rec_a,rec_b)=")
+(set string s lbl_recs2 "check_collision_recs(rec_a,rec_c)=")
+
+// pointers
+(set int64 1 Pin_hello 0)
+(set int64 1 Pin_helloworld 0)
+(set int64 1 Pin_world 0)
+(set int64 1 Pin_l1vm 0)
+(set int64 1 Pin_x 0)
+(set int64 1 Pin_abc 0)
+(set int64 1 Pin_abd 0)
+(set int64 1 Pin_num 0)
+(set int64 1 Pin_flt 0)
+(set int64 1 Pin_email 0)
+(set int64 1 Pin_at 0)
+(set int64 1 Pin_dot 0)
+(set int64 1 Pin_brk 0)
+(set int64 1 Pin_spaces 0)
+(set int64 1 Pin_hw_u 0)
+(set int64 1 Pin_out1 0)
+(set int64 1 Pin_out2 0)
+(set int64 1 Pin_out3 0)
+(set int64 1 Pin_out4 0)
+(set int64 1 Pin_out5 0)
+(set int64 1 Pin_out6 0)
+(set int64 1 Pin_out7 0)
+(set int64 1 Pin_out8 0)
+(set int64 1 Pin_out_utf8 0)
+(set int64 1 Pin_col_red 0)
+(set int64 1 Pin_pt_in 0)
+(set int64 1 Pin_pt_out 0)
+(set int64 1 Pin_rec_a 0)
+(set int64 1 Pin_rec_b 0)
+(set int64 1 Pin_rec_c 0)
+
+// scalar constants and result holders
+(set int64 1 six 6)
+(set int64 1 five 5)
+(set int64 1 sixtyfive 65)
+(set int64 1 res_i 0)
+(set double 1 res_d 0.0)
+
+(main func)
+    (zero :raylib_init !)
+
+    // resolve argument pointers
+    (in_hello Pin_hello pointer)
+    (in_helloworld Pin_helloworld pointer)
+    (in_world Pin_world pointer)
+    (in_l1vm Pin_l1vm pointer)
+    (in_x Pin_x pointer)
+    (in_abc Pin_abc pointer)
+    (in_abd Pin_abd pointer)
+    (in_num Pin_num pointer)
+    (in_flt Pin_flt pointer)
+    (in_email Pin_email pointer)
+    (in_at Pin_at pointer)
+    (in_dot Pin_dot pointer)
+    (in_brk Pin_brk pointer)
+    (in_spaces Pin_spaces pointer)
+    (in_hw_u Pin_hw_u pointer)
+    (out1 Pin_out1 pointer)
+    (out2 Pin_out2 pointer)
+    (out3 Pin_out3 pointer)
+    (out4 Pin_out4 pointer)
+    (out5 Pin_out5 pointer)
+    (out6 Pin_out6 pointer)
+    (out7 Pin_out7 pointer)
+    (out8 Pin_out8 pointer)
+    (out_utf8 Pin_out_utf8 pointer)
+    (col_red Pin_col_red pointer)
+    (pt_in Pin_pt_in pointer)
+    (pt_out Pin_pt_out pointer)
+    (rec_a Pin_rec_a pointer)
+    (rec_b Pin_rec_b pointer)
+    (rec_c Pin_rec_c pointer)
+
+    // ---- text_length ----
+    (lbl_len :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hello :raylib_text_length !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- text_to_upper ----
+    (lbl_up :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hello Pin_out1 :raylib_text_to_upper !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_to_lower ----
+    (lbl_low :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hello Pin_out2 :raylib_text_to_lower !)
+    (Pin_out2 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_replace ----
+    (lbl_repl :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_helloworld Pin_world Pin_l1vm Pin_out3 :raylib_text_replace !)
+    (Pin_out3 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_subtext ----
+    (lbl_sub :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_helloworld six five Pin_out4 :raylib_text_subtext !)
+    (Pin_out4 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_insert ----
+    (lbl_ins :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hello Pin_x five Pin_out5 :raylib_text_insert !)
+    (Pin_out5 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_to_integer ----
+    (lbl_toint :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_num :raylib_text_to_integer !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- text_to_float ----
+    (lbl_toflt :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_flt :raylib_text_to_float !)
+    (res_d stpopd)
+    (res_d :l1t_print_d !)
+    (:l1t_print_n !)
+
+    // ---- text_is_equal (true) ----
+    (lbl_eq1 :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_abc Pin_abc :raylib_text_is_equal !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- text_is_equal (false) ----
+    (lbl_eq2 :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_abc Pin_abd :raylib_text_is_equal !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- text_find_index ----
+    (lbl_find :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_helloworld Pin_world :raylib_text_find_index !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- text_replace_between ----
+    (lbl_between :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_email Pin_at Pin_dot Pin_brk Pin_out6 :raylib_text_replace_between !)
+    (Pin_out6 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_to_camel ----
+    (lbl_camel :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hw_u Pin_out7 :raylib_text_to_camel !)
+    (Pin_out7 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_to_pascal ----
+    (lbl_pascal :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hw_u Pin_out8 :raylib_text_to_pascal !)
+    (Pin_out8 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_to_snake ----
+    (lbl_snake :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_helloworld Pin_out1 :raylib_text_to_snake !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- text_remove_spaces ----
+    (lbl_nospace :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_spaces Pin_out2 :raylib_text_remove_spaces !)
+    (Pin_out2 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- get_codepoint ----
+    (lbl_cp :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_x :raylib_get_codepoint !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- get_codepoint_count ----
+    (lbl_cpc :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_hello :raylib_get_codepoint_count !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- codepoint_to_utf8 ----
+    (lbl_utf8 :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (sixtyfive Pin_out_utf8 :raylib_codepoint_to_utf8 !)
+    (Pin_out_utf8 :l1t_print_p !)
+    (:l1t_print_n !)
+
+    // ---- color_to_int ----
+    (lbl_colint :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_col_red :raylib_color_to_int !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- check_collision_point_rec (hit) ----
+    (lbl_hit :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_pt_in Pin_rec_a :raylib_check_collision_point_rec !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- check_collision_point_rec (miss) ----
+    (lbl_miss :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_pt_out Pin_rec_c :raylib_check_collision_point_rec !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- check_collision_recs (overlap) ----
+    (lbl_recs :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_rec_a Pin_rec_b :raylib_check_collision_recs !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- check_collision_recs (no overlap) ----
+    (lbl_recs2 :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_rec_a Pin_rec_c :raylib_check_collision_recs !)
+    (res_i stpopi)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

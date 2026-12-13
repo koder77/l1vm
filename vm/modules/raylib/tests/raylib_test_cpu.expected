@@ -1,0 +1,48 @@
+text_length(Hello)=
+5
+text_to_upper(Hello)=
+HELLO
+text_to_lower(Hello)=
+hello
+text_replace(Hello World,World,L1VM)=
+Hello L1VM
+text_subtext(Hello World,6,5)=
+World
+text_insert(Hello,X,5)=
+HelloX
+text_to_integer(42)=
+42
+text_to_float(3.5)=
+3.5000000000
+text_is_equal(abc,abc)=
+1
+text_is_equal(abc,abd)=
+0
+text_find_index(Hello World,World)=
+6
+text_replace_between(email)=
+user@[at].com
+text_to_camel(hello_world)=
+helloWorld
+text_to_pascal(hello_world)=
+HelloWorld
+text_to_snake(Hello World)=
+hello_world
+text_remove_spaces(a b  c)=
+abc
+get_codepoint(X)=
+88
+get_codepoint_count(Hello)=
+5
+codepoint_to_utf8(65)=
+A
+color_to_int(red)=
+-16776961
+check_collision_point_rec(in,rec_a)=
+1
+check_collision_point_rec(out,rec_c)=
+0
+check_collision_recs(rec_a,rec_b)=
+1
+check_collision_recs(rec_a,rec_c)=
+0

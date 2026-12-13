@@ -1,0 +1,51 @@
+// raylib_test_open_url.l1com
+//
+// OPT-IN test for raylib_open_url.
+//
+// OpenURL hands the URL to the system's default browser (xdg-open on Linux),
+// so this test is NOT run by default.  The runner only invokes it when
+// explicitly requested (e.g. RUN_OPEN_URL=1 ./run-tests.sh), to avoid opening
+// a browser during normal runs.
+//
+// It does not require a window.  It prints OPEN_URL_DONE and exits 0; the
+// runner checks for the marker and the exit status (it does not verify that a
+// browser window actually appeared).
+//
+// Build:
+//     l1pre raylib_test_open_url.l1com raylib_test_open_url.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_open_url.pre.l1com
+// Run:
+//     l1vm raylib_test_open_url.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- url -----
+(set string s t_url "https://www.raylib.com")
+(set int64 1 P_url 0)
+
+// ----- output markers -----
+(set string s lbl_open "OPEN_URL_CALLED")
+(set string s lbl_ok "OPEN_URL_DONE")
+
+(main func)
+    (t_url P_url pointer)
+
+    // ----- operations (no prints interleaved) -----
+    (zero :raylib_init !)
+    (:l1t_nop !)
+    (P_url :raylib_open_url !)
+
+    // ----- report markers -----
+    (lbl_open :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ok :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

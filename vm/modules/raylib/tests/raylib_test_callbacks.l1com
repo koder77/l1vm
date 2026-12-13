@@ -1,0 +1,246 @@
+// raylib_test_callbacks.l1com
+//
+// Deterministic tests for the raylib module callback API (see
+// vm/modules/raylib/raylib-callbacks.txt).  Every value below is fixed by
+// the module design, independent of display / audio hardware, so the whole
+// run is compared byte-for-byte against raylib_test_callbacks.expected.
+//
+// Covered mechanisms:
+//   trace log ring          - install, queue count, level, clear
+//   load  file text cb      - staged response returned to raylib
+//   save  file text cb      - name/text captured for inspection
+//   save  file data cb      - raw bytes captured for inspection
+//   load  file data request - recorded request flag (no LoadFileData trigger
+//                             is exported by the module, so only the flag is
+//                             observable here)
+//   audio sample stage      - stage_audio_data / get_audio_stage_count
+//
+// A trace log callback is installed right after raylib_init() so raylib's
+// FILEIO trace messages (which embed the sandbox path) are queued instead of
+// printed; that keeps stdout deterministic.  The trace section then measures
+// the ring after exactly one logging operation.
+//
+// Build:
+//     l1pre raylib_test_callbacks.l1com raylib_test_callbacks.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_callbacks.pre.l1com
+// Run:
+//     l1vm raylib_test_callbacks.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- input strings -----
+(set string s in_txt "hello cb world")
+(set string s in_tracefile "cb_trace.txt")
+(set string s in_staged "STAGED RESPONSE")
+(set string s in_virt "cb_virt.txt")
+(set string s in_virt2 "cb_virt2.txt")
+(set string s in_captured "CAPTURED TEXT")
+(set string s in_virt3 "cb_virt3.bin")
+
+// ----- byte buffers -----
+// "HELLO\0" = 72 69 76 76 79 0 (payload for save_file_data)
+(set byte 16 cb_data 72 69 76 76 79 0 0 0)
+// zero buffer read as interleaved float64 pairs by stage_audio_data
+(set byte 128 aud_data 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 256 out1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 256 out_name 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 256 out_text 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(set byte 256 out_data 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+
+// ----- labels -----
+(set string s lbl_trace_count "trace_count_after_save=")
+(set string s lbl_trace_level "trace_level=")
+(set string s lbl_trace_cleared "trace_count_after_clear=")
+(set string s lbl_set_response "set_load_response=")
+(set string s lbl_load_cb "load_via_callback=")
+(set string s lbl_load_req1 "load_request_first=")
+(set string s lbl_load_req2 "load_request_second=")
+(set string s lbl_save_text_cb "save_text_via_callback=")
+(set string s lbl_save_text_req "save_text_request=")
+(set string s lbl_save_text_cap "save_text_captured=")
+(set string s lbl_save_data_cb "save_data_via_callback=")
+(set string s lbl_save_data_size "save_data_request_size=")
+(set string s lbl_save_data_cap "save_data_captured=")
+(set string s lbl_load_data_req "load_data_request=")
+(set string s lbl_stage_acc "stage_audio_accepted=")
+(set string s lbl_stage_cnt "audio_stage_count=")
+
+// ----- pointers -----
+(set int64 1 Pin_txt 0)
+(set int64 1 Pin_tracefile 0)
+(set int64 1 Pin_staged 0)
+(set int64 1 Pin_virt 0)
+(set int64 1 Pin_virt2 0)
+(set int64 1 Pin_captured 0)
+(set int64 1 Pin_virt3 0)
+(set int64 1 Pin_cb_data 0)
+(set int64 1 Pin_aud_data 0)
+(set int64 1 Pin_out1 0)
+(set int64 1 Pin_out_name 0)
+(set int64 1 Pin_out_text 0)
+(set int64 1 Pin_out_data 0)
+
+// ----- scalars -----
+(set int64 1 one 1)
+(set int64 1 six 6)
+(set int64 1 res_i 0)
+
+(main func)
+    (zero :raylib_init !)
+    (:l1t_nop !)
+    (one :raylib_set_trace_log_callback !)
+
+    (in_txt Pin_txt pointer)
+    (in_tracefile Pin_tracefile pointer)
+    (in_staged Pin_staged pointer)
+    (in_virt Pin_virt pointer)
+    (in_virt2 Pin_virt2 pointer)
+    (in_captured Pin_captured pointer)
+    (in_virt3 Pin_virt3 pointer)
+    (cb_data Pin_cb_data pointer)
+    (aud_data Pin_aud_data pointer)
+    (out1 Pin_out1 pointer)
+    (out_name Pin_out_name pointer)
+    (out_text Pin_out_text pointer)
+    (out_data Pin_out_data pointer)
+
+    // best-effort cleanup of a leftover from an earlier crashed run
+    (Pin_tracefile :raylib_file_remove !)
+
+    // ---- trace log ring ----
+    // exactly one logging operation (a real save) follows the install
+    (Pin_tracefile Pin_txt :raylib_save_file_text !)
+    (res_i stpopi)
+    (:l1t_nop !)
+    (zero :raylib_get_trace_log_count !)
+    (res_i stpopi)
+    (lbl_trace_count :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_get_trace_log_level !)
+    (res_i stpopi)
+    (lbl_trace_level :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero Pin_out1 :raylib_get_trace_log_message !)
+    (:l1t_nop !)
+    (zero :raylib_clear_trace_log !)
+    (:l1t_nop !)
+    (zero :raylib_get_trace_log_count !)
+    (res_i stpopi)
+    (lbl_trace_cleared :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // ---- load file text callback ----
+    (:l1t_nop !)
+    (one :raylib_set_load_file_text_callback !)
+    (:l1t_nop !)
+    (Pin_staged :raylib_set_load_file_text_response !)
+    (res_i stpopi)
+    (lbl_set_response :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_virt Pin_out1 :raylib_load_file_text !)
+    (lbl_load_cb :l1t_print_s !)
+    (Pin_out1 :l1t_print_p !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_out_name :raylib_get_load_file_text_request !)
+    (res_i stpopi)
+    (lbl_load_req1 :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_out_name :raylib_get_load_file_text_request !)
+    (res_i stpopi)
+    (lbl_load_req2 :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_set_load_file_text_callback !)
+
+    // ---- save file text callback ----
+    (:l1t_nop !)
+    (one :raylib_set_save_file_text_callback !)
+    (:l1t_nop !)
+    (Pin_virt2 Pin_captured :raylib_save_file_text !)
+    (res_i stpopi)
+    (lbl_save_text_cb :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_out_name Pin_out_text :raylib_get_save_file_text_request !)
+    (res_i stpopi)
+    (lbl_save_text_req :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (lbl_save_text_cap :l1t_print_s !)
+    (Pin_out_text :l1t_print_p !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_set_save_file_text_callback !)
+
+    // ---- save file data callback ----
+    (:l1t_nop !)
+    (one :raylib_set_save_file_data_callback !)
+    (:l1t_nop !)
+    (Pin_virt3 Pin_cb_data six :raylib_save_file_data !)
+    (res_i stpopi)
+    (lbl_save_data_cb :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (Pin_out_name Pin_out_data :raylib_get_save_file_data_request !)
+    (res_i stpopi)
+    (lbl_save_data_size :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (lbl_save_data_cap :l1t_print_s !)
+    (Pin_out_data :l1t_print_p !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_set_save_file_data_callback !)
+
+    // ---- load file data request flag ----
+    // the module exports no LoadFileData trigger, so only the request flag
+    // (0 = nothing pending) is observable deterministically here
+    (:l1t_nop !)
+    (one :raylib_set_load_file_data_callback !)
+    (:l1t_nop !)
+    (Pin_out_name :raylib_get_load_file_data_request !)
+    (res_i stpopi)
+    (lbl_load_data_req :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_set_load_file_data_callback !)
+
+    // ---- audio sample stage ----
+    // nothing is played back, so the staged samples are not consumed
+    (:l1t_nop !)
+    (Pin_aud_data six :raylib_stage_audio_data !)
+    (res_i stpopi)
+    (lbl_stage_acc :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :raylib_get_audio_stage_count !)
+    (res_i stpopi)
+    (lbl_stage_cnt :l1t_print_s !)
+    (res_i :l1t_print_i !)
+    (:l1t_print_n !)
+
+    // cleanup
+    (:l1t_nop !)
+    (Pin_tracefile :raylib_file_remove !)
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

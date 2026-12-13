@@ -1,0 +1,113 @@
+// raylib_test_window.l1com
+//
+// Marker-based window-management test for the raylib module.
+//
+// This test REQUIRES a working display / OpenGL context (it calls
+// init_window).  The runner probes GL health first and SKIPs this test when
+// no display or a wedged GLX is detected, so it is headless-CI safe.
+//
+// It exercises the window lifecycle (init_window, is_window_ready, screen
+// size, window_should_close, set_window_title, poll_input_events,
+// close_window) and prints "KEY=value" markers plus a final WINDOW_OK.  The
+// runner checks for the markers and the exit status.
+//
+// NOTE: deliberately does NOT install a trace callback / set_trace_log_level
+// before init_window (observed to interfere with window init in some
+// environments); raylib's INFO banner is therefore present in the output and
+// the runner matches markers rather than an exact stream.
+//
+// Build:
+//     l1pre raylib_test_window.l1com raylib_test_window.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_window.pre.l1com
+// Run:
+//     l1vm raylib_test_window.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- scalars / handles -----
+(set int64 1 t_w 800)
+(set int64 1 t_h 600)
+(set int64 1 init_ret -1)
+(set int64 1 win_ready 0)
+(set int64 1 scr_w 0)
+(set int64 1 scr_h 0)
+(set int64 1 should_close -1)
+
+// ----- strings -----
+(set string s t_title "raylib window test")
+(set int64 1 P_title 0)
+(set string s t_title2 "raylib window test two")
+(set int64 1 P_title2 0)
+
+// ----- output markers -----
+(set string s lbl_init "WINDOW_INIT=")
+(set string s lbl_ready "WINDOW_READY=")
+(set string s lbl_width "SCREEN_WIDTH=")
+(set string s lbl_height "SCREEN_HEIGHT=")
+(set string s lbl_shouldclose "WINDOW_SHOULD_CLOSE=")
+(set string s lbl_ops "WINDOW_OPS_DONE")
+(set string s lbl_ok "WINDOW_OK")
+
+(main func)
+    (t_title P_title pointer)
+    (t_title2 P_title2 pointer)
+
+    // ----- operations (no prints interleaved) -----
+    (zero :raylib_init !)
+    (:l1t_nop !)
+    (t_w t_h P_title :raylib_init_window !)
+    (init_ret stpopi)
+    (:l1t_nop !)
+    (zero :raylib_is_window_ready !)
+    (win_ready stpopi)
+    (:l1t_nop !)
+    (zero :raylib_get_screen_width !)
+    (scr_w stpopi)
+    (:l1t_nop !)
+    (zero :raylib_get_screen_height !)
+    (scr_h stpopi)
+    (:l1t_nop !)
+    (zero :raylib_window_should_close !)
+    (should_close stpopi)
+    (:l1t_nop !)
+    (P_title2 :raylib_set_window_title !)
+    (:l1t_nop !)
+    (:raylib_poll_input_events !)
+    (:l1t_nop !)
+    (:raylib_close_window !)
+    (:l1t_nop !)
+
+    // ----- report markers -----
+    (lbl_init :l1t_print_s !)
+    (init_ret :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ready :l1t_print_s !)
+    (win_ready :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_width :l1t_print_s !)
+    (scr_w :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_height :l1t_print_s !)
+    (scr_h :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_shouldclose :l1t_print_s !)
+    (should_close :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ops :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ok :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

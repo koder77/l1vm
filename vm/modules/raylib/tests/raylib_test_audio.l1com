@@ -1,0 +1,109 @@
+// raylib_test_audio.l1com
+//
+// Marker-based audio test for the raylib module.
+//
+// Audio (ALSA) is independent of the GPU, so this test runs headless: it does
+// NOT create a window.  It exercises the core audio lifecycle (device init,
+// sound load/play/stop/volume/pitch, unload, device close) and prints
+// "KEY=value" markers plus a final AUDIO_OK.  The runner checks for the
+// markers and the exit status rather than an exact full output.
+//
+// Requires the sandbox asset test.wav (the runner provisions it) and a working
+// audio device; the runner gates this test on both.
+//
+// Build:
+//     l1pre raylib_test_audio.l1com raylib_test_audio.pre.l1com \
+//         <l1vm-include-dir> <this-dir>
+//     l1com raylib_test_audio.pre.l1com
+// Run:
+//     l1vm raylib_test_audio.pre.l1obj -q
+//
+(:main jmp)
+(set int64 1 zero 0)
+#include <raylib.l1h>
+#include <raylib_test_macros.l1h>
+
+// ----- scalars / handles -----
+(set int64 1 one 1)
+(set int64 1 t_h_sound -1)
+(set int64 1 dev_ready 0)
+(set int64 1 playing 0)
+(set int64 1 stopped_playing -1)
+(set double 1 t_sd_half 0.5)
+(set double 1 t_sd_one 1.0)
+
+// ----- asset path (sandboxed under $HOME/l1vm/) -----
+(set string s t_asset_wav "test.wav")
+(set int64 1 P_wav 0)
+
+// ----- output markers -----
+(set string s lbl_ready "AUDIO_DEV_READY=")
+(set string s lbl_handle "SOUND_HANDLE=")
+(set string s lbl_playing "SOUND_PLAYING=")
+(set string s lbl_stopped "AFTER_STOP_PLAYING=")
+(set string s lbl_ops "AUDIO_OPS_DONE")
+(set string s lbl_ok "AUDIO_OK")
+
+(main func)
+    (t_asset_wav P_wav pointer)
+
+    // ----- operations (no prints interleaved, to dodge the print/call bug) --
+    (zero :raylib_init !)
+    (:l1t_nop !)
+    // route raylib trace messages into the module ring so stdout stays clean
+    (one :raylib_set_trace_log_callback !)
+    (:raylib_init_audio_device !)
+    (:l1t_nop !)
+    (zero :raylib_is_audio_device_ready !)
+    (dev_ready stpopi)
+    (:l1t_nop !)
+    (P_wav :raylib_load_sound !)
+    (t_h_sound stpopi)
+    (:l1t_nop !)
+    (t_sd_one :raylib_set_master_volume !)
+    (:l1t_nop !)
+    (t_h_sound :raylib_play_sound !)
+    (:l1t_nop !)
+    (t_h_sound :raylib_is_sound_playing !)
+    (playing stpopi)
+    (:l1t_nop !)
+    (t_h_sound t_sd_half :raylib_set_sound_volume !)
+    (:l1t_nop !)
+    (t_h_sound t_sd_one :raylib_set_sound_pitch !)
+    (:l1t_nop !)
+    (t_h_sound :raylib_stop_sound !)
+    (:l1t_nop !)
+    (t_h_sound :raylib_is_sound_playing !)
+    (stopped_playing stpopi)
+    (:l1t_nop !)
+    (t_h_sound :raylib_unload_sound !)
+    (:l1t_nop !)
+    (:raylib_close_audio_device !)
+    (:l1t_nop !)
+
+    // ----- report markers -----
+    (lbl_ready :l1t_print_s !)
+    (dev_ready :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_handle :l1t_print_s !)
+    (t_h_sound :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_playing :l1t_print_s !)
+    (playing :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_stopped :l1t_print_s !)
+    (stopped_playing :l1t_print_i !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ops :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (lbl_ok :l1t_print_s !)
+    (:l1t_print_n !)
+    (:l1t_nop !)
+    (zero :l1t_free_mod !)
+    (zero :l1t_exit !)
+(funcend)

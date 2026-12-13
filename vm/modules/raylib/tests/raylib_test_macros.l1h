@@ -1,0 +1,27 @@
+// Minimal L1VM interrupt macros for the raylib module tests.
+//
+// We deliberately do NOT include intr-func.l1h here.  Its macro names are
+// matched as substrings by the l1pre macro expander, which breaks wrappers
+// such as raylib_load_model (contains "load_mod"), raylib_get_time
+// (contains "get_time"), raylib_set_exit_key (contains "exit") and
+// raylib_set_model_* (contains "set_mod").  Using private l1t_ names avoids
+// all collisions.
+
+#func l1t_print_s (sX) :(6 sX 0 0 intr0)
+#func l1t_print_n (NONE) :(7 0 0 0 intr0)
+// Print the NUL-terminated buffer whose data offset is held in an int64
+// variable (the macro type-checker requires an sX name for l1t_print_s).
+#func l1t_print_p (iX) :(6 iX 0 0 intr0)
+#func l1t_print_i (iX) :(4 iX 0 0 intr0)
+#func l1t_print_d (dX) :(5 dX 0 0 intr0)
+#func l1t_printf_i (sFORM, iNUM) :(20 iNUM sFORM 0 intr0)
+#func l1t_printf_d (sFORM, dNUM) :(21 dNUM sFORM 0 intr0)
+#func l1t_exit (iRETCODE) :(255 iRETCODE 0 0 intr0)
+#func l1t_free_mod (iNUM) :(1 iNUM 0 0 intr0)
+
+// Compiler workaround: a function call immediately after a print interrupt
+// gets an automatic int push/pop around it, which breaks double-returning
+// wrappers.  Calling this empty function between the print and the real call
+// absorbs that automatic pair.
+(l1t_nop func)
+(funcend)
