@@ -1,0 +1,126 @@
+// math_vect_ocl_test_slots.l1com
+//
+// Tests the persistent GPU array slots (oclmath_push / oclmath_pull) with
+// partial ranges, slot buffer reuse (grow and shrink) and single elements.
+// Needs a working OpenCL GPU device (run-tests.sh probes for one and skips
+// this test otherwise).  The full stdout is diffed against
+// math_vect_ocl_test_slots.expected.
+//
+// Build (see run-tests.sh):
+//     l1pre math_vect_ocl_test_slots.l1com <out>.pre.l1com <include>/ <tests>/
+//     l1com <out>.pre.l1com
+// Run:
+//     l1vm ./<out>.pre -q
+
+#include <math_vect_ocl_test_macros.l1h>
+
+(main func)
+    (set const-int64 1 zero 0)
+    (set const-int64 1 one 1)
+    (set int64 1 c3 3)
+    (set int64 1 c5 5)
+    (set int64 1 c6 6)
+    (set const-int64 1 maxind 7)
+    (set const-int64 1 int64_size 8)
+    (set int64 1 i 0)
+    (set int64 1 realind 0)
+    (set int64 1 x 0)
+
+    // a = {10,20,30,40,50,60,70,80}
+    (set int64 8 a 10 20 30 40 50 60 70 80)
+    (set int64 8 out 0)
+    (set int64 8 out2 0)
+
+    (set int64 1 Pa 0)
+    (set int64 1 Pout 0)
+    (set int64 1 Pout2 0)
+
+    (set const-int64 1 slot7 7)
+    (set const-int64 1 slot8 8)
+
+    (set string s lbl_part "SLOT_PARTIAL_PUSH_PULL")
+    (set string s lbl_grow "SLOT_REUSE_GROW")
+    (set string s lbl_shrink "SLOT_REUSE_SHRINK")
+    (set string s lbl_single "SLOT_SINGLE_ELEMENT")
+
+    (zero :oclmath_vect_init !)
+
+    (a Pa pointer)
+    (out Pout pointer)
+    (out2 Pout2 pointer)
+
+    // push a[3..5] = {40,50,60} to slot 7, pull it into out[1..3]
+    (Pa slot7 c3 c5 :oclmath_push !)
+    (slot7 Pout one c3 :oclmath_pull !)
+    (lbl_part :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_part)
+    (out [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_part jmp)
+    (endif)
+
+    // grow the same slot: push all 8 elements and pull into out2[0..7]
+    (Pa slot7 zero maxind :oclmath_push !)
+    (slot7 Pout2 zero maxind :oclmath_pull !)
+    (lbl_grow :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_grow)
+    (out2 [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_grow jmp)
+    (endif)
+
+    // shrink the same slot: push a[6..7] = {70,80} and pull into out[5..6]
+    (Pa slot7 c6 maxind :oclmath_push !)
+    (slot7 Pout c5 c6 :oclmath_pull !)
+    (lbl_shrink :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_shrink)
+    (out [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_shrink jmp)
+    (endif)
+
+    // single element round trip: a[0] via slot 8 into out2[7]
+    (Pa slot8 zero zero :oclmath_push !)
+    (slot8 Pout2 maxind maxind :oclmath_pull !)
+    (lbl_single :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_single)
+    (out2 [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_single jmp)
+    (endif)
+
+    // ------------------------------------------------------------------ finish
+    (:oclvmath_shutdown !)
+    (zero :oclt_free_mod !)
+    (zero :oclt_exit !)
+(funcend)
+
+#include <math-lib-vect-opencl.l1h>

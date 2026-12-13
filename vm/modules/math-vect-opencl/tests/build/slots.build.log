@@ -1,0 +1,12 @@
+second include path: '/home/stefan/develop/l1vm/vm/modules/math-vect-opencl/tests/'
+assembling file: '/home/stefan/develop/l1vm/vm/modules/math-vect-opencl/tests/build/math_vect_ocl_test_slots.pre'
+[31m[0mcodesize: 5990 , 5.850 KB
+datasize: 1684 , 1.645 KB
+filesize: 8888 , 8.680 KB
+[0m[✔] /home/stefan/develop/l1vm/vm/modules/math-vect-opencl/tests/build/math_vect_ocl_test_slots.pre assembled
+
+Allocated 50000 lines for code and for data.
+[31m[0mcode lines compiled: 326
+[0m[✔] /home/stefan/develop/l1vm/vm/modules/math-vect-opencl/tests/build/math_vect_ocl_test_slots.pre compiled
+assembler args: ' '
+build in 0.0227 seconds

@@ -1,0 +1,11 @@
+// Minimal L1VM interrupt macros for the math-vect OpenCL module tests.
+//
+// We deliberately do NOT include intr-func.l1h: l1pre matches macro names as
+// substrings, and private oclt_* names avoid collisions with wrapper names.
+
+#func oclt_print_s (sX) :(6 sX 0 0 intr0)
+#func oclt_print_n (NONE) :(7 0 0 0 intr0)
+#func oclt_print_i (iX) :(4 iX 0 0 intr0)
+#func oclt_print_d (dX) :(5 dX 0 0 intr0)
+#func oclt_exit (iRETCODE) :(255 iRETCODE 0 0 intr0)
+#func oclt_free_mod (iNUM) :(1 iNUM 0 0 intr0)

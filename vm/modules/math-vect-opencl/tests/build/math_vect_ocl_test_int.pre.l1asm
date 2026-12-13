@@ -1,0 +1,1800 @@
+.data
+Q, 1, zero
+@, 0Q, 0
+Q, 1, one
+@, 8Q, 1
+Q, 1, two
+@, 16Q, 2
+Q, 1, c3
+@, 24Q, 3
+Q, 1, c4
+@, 32Q, 4
+Q, 1, c5
+@, 40Q, 5
+Q, 1, c7
+@, 48Q, 7
+Q, 1, c8
+@, 56Q, 8
+Q, 1, c16
+@, 64Q, 16
+Q, 1, c42
+@, 72Q, 42
+Q, 1, c65
+@, 80Q, 65
+Q, 1, c77
+@, 88Q, 77
+Q, 1, maxind
+@, 96Q, 7
+Q, 1, int64_size
+@, 104Q, 8
+Q, 1, i
+@, 112Q, 0
+Q, 1, realind
+@, 120Q, 0
+Q, 1, x
+@, 128Q, 0
+F, 1, xd
+@, 136Q, 0.0
+Q, 8, a
+@, 144Q, 7, 3, 9, 1, 5, 2, 8, 4, ;
+Q, 8, b
+@, 208Q, 2, 4, 8, 16, 2, 4, 8, 16, ;
+Q, 8, out
+@, 272Q, 0
+Q, 8, out2
+@, 336Q, 0
+Q, 8, initv
+@, 400Q, 0
+B, 16, barr
+@, 464Q, 0
+B, 8, csrc
+@, 480Q, 10, 11, 12, 13, 14, 15, 16, 17, ;
+B, 8, cdst
+@, 488Q, 20, 21, 22, 23, 24, 25, 26, 27, ;
+Q, 1, Pa
+@, 496Q, 0
+Q, 1, Pb
+@, 504Q, 0
+Q, 1, Pout
+@, 512Q, 0
+Q, 1, Pout2
+@, 520Q, 0
+Q, 1, Pinit
+@, 528Q, 0
+Q, 1, Pbarr
+@, 536Q, 0
+Q, 1, Pcsrc
+@, 544Q, 0
+Q, 1, Pcdst
+@, 552Q, 0
+Q, 1, minv
+@, 560Q, 0
+Q, 1, maxv
+@, 568Q, 0
+Q, 1, found
+@, 576Q, 0
+Q, 1, number
+@, 584Q, 0
+F, 1, avgv
+@, 592Q, 0.0
+Q, 1, value
+@, 600Q, 0
+Q, 1, step
+@, 608Q, 0
+Q, 1, slot0
+@, 616Q, 0
+Q, 1, slot1
+@, 624Q, 1
+Q, 1, slot2
+@, 632Q, 2
+Q, 1, slot3
+@, 640Q, 3
+Q, 1, slot5
+@, 648Q, 5
+B, 8, lbl_add
+@, 656Q, "INT_ADD"
+Q, 1, lbl_addaddr
+@, 664Q, 656Q
+B, 8, lbl_sub
+@, 672Q, "INT_SUB"
+Q, 1, lbl_subaddr
+@, 680Q, 672Q
+B, 8, lbl_mul
+@, 688Q, "INT_MUL"
+Q, 1, lbl_muladdr
+@, 696Q, 688Q
+B, 8, lbl_div
+@, 704Q, "INT_DIV"
+Q, 1, lbl_divaddr
+@, 712Q, 704Q
+B, 8, lbl_min
+@, 720Q, "INT_MIN"
+Q, 1, lbl_minaddr
+@, 728Q, 720Q
+B, 8, lbl_max
+@, 736Q, "INT_MAX"
+Q, 1, lbl_maxaddr
+@, 744Q, 736Q
+B, 12, lbl_avg
+@, 752Q, "INT_AVERAGE"
+Q, 1, lbl_avgaddr
+@, 764Q, 752Q
+B, 14, lbl_minrange
+@, 772Q, "INT_MIN_RANGE"
+Q, 1, lbl_minrangeaddr
+@, 786Q, 772Q
+B, 14, lbl_maxrange
+@, 794Q, "INT_MAX_RANGE"
+Q, 1, lbl_maxrangeaddr
+@, 808Q, 794Q
+B, 18, lbl_avgrange
+@, 816Q, "INT_AVERAGE_RANGE"
+Q, 1, lbl_avgrangeaddr
+@, 834Q, 816Q
+B, 13, lbl_sortinc
+@, 842Q, "INT_SORT_INC"
+Q, 1, lbl_sortincaddr
+@, 855Q, 842Q
+B, 13, lbl_sortdec
+@, 863Q, "INT_SORT_DEC"
+Q, 1, lbl_sortdecaddr
+@, 876Q, 863Q
+B, 17, lbl_search
+@, 884Q, "INT_SEARCH_FOUND"
+Q, 1, lbl_searchaddr
+@, 901Q, 884Q
+B, 19, lbl_searchmiss
+@, 909Q, "INT_SEARCH_MISSING"
+Q, 1, lbl_searchmissaddr
+@, 928Q, 909Q
+B, 17, lbl_searchrange
+@, 936Q, "INT_SEARCH_RANGE"
+Q, 1, lbl_searchrangeaddr
+@, 953Q, 936Q
+B, 9, lbl_copy
+@, 961Q, "INT_COPY"
+Q, 1, lbl_copyaddr
+@, 970Q, 961Q
+B, 10, lbl_clear
+@, 978Q, "INT_CLEAR"
+Q, 1, lbl_clearaddr
+@, 988Q, 978Q
+B, 15, lbl_init64
+@, 996Q, "INT_INIT_INT64"
+Q, 1, lbl_init64addr
+@, 1011Q, 996Q
+B, 14, lbl_initbyte
+@, 1019Q, "INT_INIT_BYTE"
+Q, 1, lbl_initbyteaddr
+@, 1033Q, 1019Q
+B, 19, lbl_slot
+@, 1041Q, "INT_SLOT_PUSH_PULL"
+Q, 1, lbl_slotaddr
+@, 1060Q, 1041Q
+B, 17, lbl_slotpart
+@, 1068Q, "INT_SLOT_PARTIAL"
+Q, 1, lbl_slotpartaddr
+@, 1085Q, 1068Q
+B, 14, lbl_addarray
+@, 1093Q, "INT_ADD_ARRAY"
+Q, 1, lbl_addarrayaddr
+@, 1107Q, 1093Q
+B, 14, lbl_subarray
+@, 1115Q, "INT_SUB_ARRAY"
+Q, 1, lbl_subarrayaddr
+@, 1129Q, 1115Q
+B, 14, lbl_mularray
+@, 1137Q, "INT_MUL_ARRAY"
+Q, 1, lbl_mularrayaddr
+@, 1151Q, 1137Q
+B, 14, lbl_divarray
+@, 1159Q, "INT_DIV_ARRAY"
+Q, 1, lbl_divarrayaddr
+@, 1173Q, 1159Q
+B, 19, lbl_single
+@, 1181Q, "INT_SINGLE_ELEMENT"
+Q, 1, lbl_singleaddr
+@, 1200Q, 1181Q
+B, 23, modulestr@mathvectocl
+@, 1208Q, "libl1vmmathvect-opencl"
+Q, 1, modulestr@mathvectocladdr
+@, 1231Q, 1208Q
+B, 14, mvect_add_intstr@mathvectocl
+@, 1239Q, "mvect_add_int"
+Q, 1, mvect_add_intstr@mathvectocladdr
+@, 1253Q, 1239Q
+B, 14, mvect_sub_intstr@mathvectocl
+@, 1261Q, "mvect_sub_int"
+Q, 1, mvect_sub_intstr@mathvectocladdr
+@, 1275Q, 1261Q
+B, 14, mvect_mul_intstr@mathvectocl
+@, 1283Q, "mvect_mul_int"
+Q, 1, mvect_mul_intstr@mathvectocladdr
+@, 1297Q, 1283Q
+B, 14, mvect_div_intstr@mathvectocl
+@, 1305Q, "mvect_div_int"
+Q, 1, mvect_div_intstr@mathvectocladdr
+@, 1319Q, 1305Q
+B, 20, mvect_add_int_arraystr@mathvectocl
+@, 1327Q, "mvect_add_int_array"
+Q, 1, mvect_add_int_arraystr@mathvectocladdr
+@, 1347Q, 1327Q
+B, 20, mvect_sub_int_arraystr@mathvectocl
+@, 1355Q, "mvect_sub_int_array"
+Q, 1, mvect_sub_int_arraystr@mathvectocladdr
+@, 1375Q, 1355Q
+B, 20, mvect_mul_int_arraystr@mathvectocl
+@, 1383Q, "mvect_mul_int_array"
+Q, 1, mvect_mul_int_arraystr@mathvectocladdr
+@, 1403Q, 1383Q
+B, 20, mvect_div_int_arraystr@mathvectocl
+@, 1411Q, "mvect_div_int_array"
+Q, 1, mvect_div_int_arraystr@mathvectocladdr
+@, 1431Q, 1411Q
+B, 17, mvect_add_doublestr@mathvectocl
+@, 1439Q, "mvect_add_double"
+Q, 1, mvect_add_doublestr@mathvectocladdr
+@, 1456Q, 1439Q
+B, 17, mvect_sub_doublestr@mathvectocl
+@, 1464Q, "mvect_sub_double"
+Q, 1, mvect_sub_doublestr@mathvectocladdr
+@, 1481Q, 1464Q
+B, 17, mvect_mul_doublestr@mathvectocl
+@, 1489Q, "mvect_mul_double"
+Q, 1, mvect_mul_doublestr@mathvectocladdr
+@, 1506Q, 1489Q
+B, 17, mvect_div_doublestr@mathvectocl
+@, 1514Q, "mvect_div_double"
+Q, 1, mvect_div_doublestr@mathvectocladdr
+@, 1531Q, 1514Q
+B, 23, mvect_add_double_arraystr@mathvectocl
+@, 1539Q, "mvect_add_double_array"
+Q, 1, mvect_add_double_arraystr@mathvectocladdr
+@, 1562Q, 1539Q
+B, 23, mvect_sub_double_arraystr@mathvectocl
+@, 1570Q, "mvect_sub_double_array"
+Q, 1, mvect_sub_double_arraystr@mathvectocladdr
+@, 1593Q, 1570Q
+B, 23, mvect_mul_double_arraystr@mathvectocl
+@, 1601Q, "mvect_mul_double_array"
+Q, 1, mvect_mul_double_arraystr@mathvectocladdr
+@, 1624Q, 1601Q
+B, 23, mvect_div_double_arraystr@mathvectocl
+@, 1632Q, "mvect_div_double_array"
+Q, 1, mvect_div_double_arraystr@mathvectocladdr
+@, 1655Q, 1632Q
+B, 14, mvect_min_intstr@mathvectocl
+@, 1663Q, "mvect_min_int"
+Q, 1, mvect_min_intstr@mathvectocladdr
+@, 1677Q, 1663Q
+B, 14, mvect_max_intstr@mathvectocl
+@, 1685Q, "mvect_max_int"
+Q, 1, mvect_max_intstr@mathvectocladdr
+@, 1699Q, 1685Q
+B, 17, mvect_min_doublestr@mathvectocl
+@, 1707Q, "mvect_min_double"
+Q, 1, mvect_min_doublestr@mathvectocladdr
+@, 1724Q, 1707Q
+B, 17, mvect_max_doublestr@mathvectocl
+@, 1732Q, "mvect_max_double"
+Q, 1, mvect_max_doublestr@mathvectocladdr
+@, 1749Q, 1732Q
+B, 19, mvect_sort_int_incstr@mathvectocl
+@, 1757Q, "mvect_sort_int_inc"
+Q, 1, mvect_sort_int_incstr@mathvectocladdr
+@, 1776Q, 1757Q
+B, 19, mvect_sort_int_decstr@mathvectocl
+@, 1784Q, "mvect_sort_int_dec"
+Q, 1, mvect_sort_int_decstr@mathvectocladdr
+@, 1803Q, 1784Q
+B, 22, mvect_sort_double_incstr@mathvectocl
+@, 1811Q, "mvect_sort_double_inc"
+Q, 1, mvect_sort_double_incstr@mathvectocladdr
+@, 1833Q, 1811Q
+B, 22, mvect_sort_double_decstr@mathvectocl
+@, 1841Q, "mvect_sort_double_dec"
+Q, 1, mvect_sort_double_decstr@mathvectocladdr
+@, 1863Q, 1841Q
+B, 18, mvect_average_intstr@mathvectocl
+@, 1871Q, "mvect_average_int"
+Q, 1, mvect_average_intstr@mathvectocladdr
+@, 1889Q, 1871Q
+B, 21, mvect_average_doublestr@mathvectocl
+@, 1897Q, "mvect_average_double"
+Q, 1, mvect_average_doublestr@mathvectocladdr
+@, 1918Q, 1897Q
+B, 17, mvect_array_copystr@mathvectocl
+@, 1926Q, "mvect_array_copy"
+Q, 1, mvect_array_copystr@mathvectocladdr
+@, 1943Q, 1926Q
+B, 18, mvect_array_clearstr@mathvectocl
+@, 1951Q, "mvect_array_clear"
+Q, 1, mvect_array_clearstr@mathvectocladdr
+@, 1969Q, 1951Q
+B, 23, mvect_array_search_intstr@mathvectocl
+@, 1977Q, "mvect_array_search_int"
+Q, 1, mvect_array_search_intstr@mathvectocladdr
+@, 2000Q, 1977Q
+B, 26, mvect_array_search_doublestr@mathvectocl
+@, 2008Q, "mvect_array_search_double"
+Q, 1, mvect_array_search_doublestr@mathvectocladdr
+@, 2034Q, 2008Q
+B, 22, mvect_array_init_bytestr@mathvectocl
+@, 2042Q, "mvect_array_init_byte"
+Q, 1, mvect_array_init_bytestr@mathvectocladdr
+@, 2064Q, 2042Q
+B, 23, mvect_array_init_int64str@mathvectocl
+@, 2072Q, "mvect_array_init_int64"
+Q, 1, mvect_array_init_int64str@mathvectocladdr
+@, 2095Q, 2072Q
+B, 22, mvect_shutdownstr@mathvectocl
+@, 2103Q, "mvect_opencl_shutdown"
+Q, 1, mvect_shutdownstr@mathvectocladdr
+@, 2125Q, 2103Q
+B, 13, mvect_pushstr@mathvectocl
+@, 2133Q, "oclmath_push"
+Q, 1, mvect_pushstr@mathvectocladdr
+@, 2146Q, 2133Q
+B, 13, mvect_pullstr@mathvectocl
+@, 2154Q, "oclmath_pull"
+Q, 1, mvect_pullstr@mathvectocladdr
+@, 2167Q, 2154Q
+Q, 1, mvect_add_int@mathvectocl
+@, 2175Q, 0
+Q, 1, mvect_sub_int@mathvectocl
+@, 2183Q, 1
+Q, 1, mvect_mul_int@mathvectocl
+@, 2191Q, 2
+Q, 1, mvect_div_int@mathvectocl
+@, 2199Q, 3
+Q, 1, mvect_add_int_array@mathvectocl
+@, 2207Q, 4
+Q, 1, mvect_sub_int_array@mathvectocl
+@, 2215Q, 5
+Q, 1, mvect_mul_int_array@mathvectocl
+@, 2223Q, 6
+Q, 1, mvect_div_int_array@mathvectocl
+@, 2231Q, 7
+Q, 1, mvect_add_double@mathvectocl
+@, 2239Q, 8
+Q, 1, mvect_sub_double@mathvectocl
+@, 2247Q, 9
+Q, 1, mvect_mul_double@mathvectocl
+@, 2255Q, 10
+Q, 1, mvect_div_double@mathvectocl
+@, 2263Q, 11
+Q, 1, mvect_add_double_array@mathvectocl
+@, 2271Q, 12
+Q, 1, mvect_sub_double_array@mathvectocl
+@, 2279Q, 13
+Q, 1, mvect_mul_double_array@mathvectocl
+@, 2287Q, 14
+Q, 1, mvect_div_double_array@mathvectocl
+@, 2295Q, 15
+Q, 1, mvect_min_int@mathvectocl
+@, 2303Q, 16
+Q, 1, mvect_max_int@mathvectocl
+@, 2311Q, 17
+Q, 1, mvect_min_double@mathvectocl
+@, 2319Q, 18
+Q, 1, mvect_max_double@mathvectocl
+@, 2327Q, 19
+Q, 1, mvect_sort_int_inc@mathvectocl
+@, 2335Q, 20
+Q, 1, mvect_sort_int_dec@mathvectocl
+@, 2343Q, 21
+Q, 1, mvect_sort_double_inc@mathvectocl
+@, 2351Q, 22
+Q, 1, mvect_sort_double_dec@mathvectocl
+@, 2359Q, 23
+Q, 1, mvect_average_int@mathvectocl
+@, 2367Q, 24
+Q, 1, mvect_average_double@mathvectocl
+@, 2375Q, 25
+Q, 1, mvect_array_copy@mathvectocl
+@, 2383Q, 26
+Q, 1, mvect_array_clear@mathvectocl
+@, 2391Q, 27
+Q, 1, mvect_array_search_int@mathvectocl
+@, 2399Q, 28
+Q, 1, mvect_array_search_double@mathvectocl
+@, 2407Q, 29
+Q, 1, mvect_array_init_byte@mathvectocl
+@, 2415Q, 30
+Q, 1, mvect_array_init_int64@mathvectocl
+@, 2423Q, 31
+Q, 1, mvect_shutdown@mathvectocl
+@, 2431Q, 32
+Q, 1, mvect_push@mathvectocl
+@, 2439Q, 33
+Q, 1, mvect_pull@mathvectocl
+@, 2447Q, 34
+Q, 1, mod@mathvectocl
+@, 2455Q, 0
+.dend
+.code
+:main
+loada zero, 0, 0
+stpushi 0
+loada zero, 0, 1
+stpushi 1
+jsr :oclmath_vect_init
+stpopi 0
+load a, 0, 1
+load Pa, 0, 2
+pullqw 1, 2, 0
+load b, 0, 2
+load Pb, 0, 3
+pullqw 2, 3, 0
+load out, 0, 3
+load Pout, 0, 4
+pullqw 3, 4, 0
+load out2, 0, 4
+load Pout2, 0, 5
+pullqw 4, 5, 0
+load initv, 0, 5
+load Pinit, 0, 6
+pullqw 5, 6, 0
+load barr, 0, 6
+load Pbarr, 0, 7
+pullqw 6, 7, 0
+load csrc, 0, 7
+load Pcsrc, 0, 8
+pullqw 7, 8, 0
+load cdst, 0, 8
+load Pcdst, 0, 9
+pullqw 8, 9, 0
+stpushi 1
+stpushi 2
+stpushi 3
+stpushi 4
+stpushi 5
+stpushi 6
+stpushi 7
+stpushi 8
+loada Pa, 0, 9
+stpushi 9
+loada zero, 0, 10
+stpushi 10
+loada maxind, 0, 11
+stpushi 11
+loada two, 0, 12
+stpushi 12
+loada Pout, 0, 13
+stpushi 13
+jsr :oclvmath_add_int
+stpopi 8
+stpopi 7
+stpopi 6
+stpopi 5
+stpopi 4
+stpopi 3
+stpopi 2
+stpopi 1
+loada lbl_addaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_add
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_0
+jmp :endif_0
+:if_0
+jmp :print_add
+:endif_0
+loada Pa, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada maxind, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada Pout, 0, 5
+stpushi 5
+jsr :oclvmath_sub_int
+loada lbl_subaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_sub
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_1
+jmp :endif_1
+:if_1
+jmp :print_sub
+:endif_1
+loada Pa, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada maxind, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada Pout, 0, 5
+stpushi 5
+jsr :oclvmath_mul_int
+loada lbl_muladdr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_mul
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_2
+jmp :endif_2
+:if_2
+jmp :print_mul
+:endif_2
+loada Pa, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada maxind, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada Pout, 0, 5
+stpushi 5
+jsr :oclvmath_div_int
+loada lbl_divaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_div
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_3
+jmp :endif_3
+:if_3
+jmp :print_div
+:endif_3
+loada Pa, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada maxind, 0, 3
+stpushi 3
+jsr :oclvmath_min_int
+stpopi 4
+load minv, 0, 5
+pullqw 4, 5, 0
+loada lbl_minaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada minv, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada zero, 0, 4
+stpushi 4
+loada maxind, 0, 5
+stpushi 5
+jsr :oclvmath_max_int
+stpopi 6
+load maxv, 0, 7
+pullqw 6, 7, 0
+stpopi 2
+stpopi 1
+loada lbl_maxaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada maxv, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada zero, 0, 4
+stpushi 4
+loada maxind, 0, 5
+stpushi 5
+jsr :oclvmath_average_int
+stpopd 1
+load avgv, 0, 2
+pulld 1, 2, 0
+stpopi 2
+stpopi 1
+loada lbl_avgaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loadd avgv, 0, 1
+intr0 5, 1, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushd 1
+loada Pa, 0, 2
+stpushi 2
+loada two, 0, 3
+stpushi 3
+loada c5, 0, 4
+stpushi 4
+jsr :oclvmath_min_int
+stpopi 5
+load minv, 0, 6
+pullqw 5, 6, 0
+stpopd 1
+stpopi 1
+loada lbl_minrangeaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada minv, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada c5, 0, 5
+stpushi 5
+jsr :oclvmath_max_int
+stpopi 6
+load maxv, 0, 7
+pullqw 6, 7, 0
+stpopi 2
+stpopi 1
+loada lbl_maxrangeaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada maxv, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada c5, 0, 5
+stpushi 5
+jsr :oclvmath_average_int
+stpopd 1
+load avgv, 0, 2
+pulld 1, 2, 0
+stpopi 2
+stpopi 1
+loada lbl_avgrangeaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loadd avgv, 0, 1
+intr0 5, 1, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushd 1
+loada Pa, 0, 2
+stpushi 2
+loada c3, 0, 3
+stpushi 3
+loada c3, 0, 3
+stpushi 3
+jsr :oclvmath_min_int
+stpopi 4
+load minv, 0, 5
+pullqw 4, 5, 0
+stpopd 1
+stpopi 1
+loada Pa, 0, 1
+stpushi 1
+loada c3, 0, 2
+stpushi 2
+loada c3, 0, 2
+stpushi 2
+jsr :oclvmath_max_int
+stpopi 3
+load maxv, 0, 4
+pullqw 3, 4, 0
+loada Pa, 0, 1
+stpushi 1
+loada c3, 0, 2
+stpushi 2
+loada c3, 0, 2
+stpushi 2
+jsr :oclvmath_average_int
+stpopd 1
+load avgv, 0, 2
+pulld 1, 2, 0
+loada lbl_singleaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada minv, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+loada maxv, 0, 3
+intr0 4, 3, 0, 0
+intr0 7, 0, 0, 0
+loadd avgv, 0, 1
+intr0 5, 1, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+stpushi 3
+stpushd 1
+loada Pa, 0, 4
+stpushi 4
+loada maxind, 0, 5
+stpushi 5
+jsr :oclvmath_sort_int_inc
+stpopd 1
+stpopi 3
+stpopi 2
+stpopi 1
+loada lbl_sortincaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_sortinc
+loada x, 0, 1
+loada realind, 0, 2
+load a, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_4
+jmp :endif_4
+:if_4
+jmp :print_sortinc
+:endif_4
+loada Pa, 0, 1
+stpushi 1
+loada maxind, 0, 2
+stpushi 2
+jsr :oclvmath_sort_int_dec
+loada lbl_sortdecaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_sortdec
+loada x, 0, 1
+loada realind, 0, 2
+load a, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_5
+jmp :endif_5
+:if_5
+jmp :print_sortdec
+:endif_5
+loada Pa, 0, 1
+stpushi 1
+loada c4, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclvmath_array_search_int
+stpopi 5
+load found, 0, 6
+pullqw 5, 6, 0
+loada lbl_searchaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada found, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada c42, 0, 4
+stpushi 4
+loada zero, 0, 5
+stpushi 5
+loada maxind, 0, 6
+stpushi 6
+jsr :oclvmath_array_search_int
+stpopi 2
+load found, 0, 7
+pullqw 2, 7, 0
+stpopi 2
+stpopi 1
+loada lbl_searchmissaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada found, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pa, 0, 3
+stpushi 3
+loada c5, 0, 4
+stpushi 4
+loada two, 0, 5
+stpushi 5
+loada c5, 0, 4
+stpushi 4
+jsr :oclvmath_array_search_int
+stpopi 2
+load found, 0, 6
+pullqw 2, 6, 0
+stpopi 2
+stpopi 1
+loada lbl_searchrangeaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada found, 0, 2
+intr0 4, 2, 0, 0
+intr0 7, 0, 0, 0
+stpushi 1
+stpushi 2
+loada Pcsrc, 0, 3
+stpushi 3
+loada Pcdst, 0, 4
+stpushi 4
+loada two, 0, 5
+stpushi 5
+loada c5, 0, 6
+stpushi 6
+loada one, 0, 7
+stpushi 7
+jsr :oclvmath_array_copy
+stpopi 2
+stpopi 1
+loada lbl_copyaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+:print_copy
+loada x, 0, 1
+loada i, 0, 2
+load cdst, 0, 3
+pushb 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada one, 0, 3
+addi 2, 3, 4
+load i, 0, 5
+pullqw 4, 5, 0
+loada i, 0, 2
+loada c8, 0, 4
+lsi 2, 4, 5
+load x, 0, 6
+pullqw 5, 6, 0
+loada x, 0, 1
+jmpi 1, :if_6
+jmp :endif_6
+:if_6
+jmp :print_copy
+:endif_6
+loada Pcdst, 0, 1
+stpushi 1
+loada two, 0, 2
+stpushi 2
+loada c5, 0, 3
+stpushi 3
+loada one, 0, 4
+stpushi 4
+jsr :oclvmath_array_clear
+loada lbl_clearaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+:print_clear
+loada x, 0, 1
+loada i, 0, 2
+load cdst, 0, 3
+pushb 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada one, 0, 3
+addi 2, 3, 4
+load i, 0, 5
+pullqw 4, 5, 0
+loada i, 0, 2
+loada c8, 0, 4
+lsi 2, 4, 5
+load x, 0, 6
+pullqw 5, 6, 0
+loada x, 0, 1
+jmpi 1, :if_7
+jmp :endif_7
+:if_7
+jmp :print_clear
+:endif_7
+loada Pinit, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada c8, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada c77, 0, 5
+stpushi 5
+jsr :oclvmath_array_init_int64
+loada lbl_init64addr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_init64
+loada x, 0, 1
+loada realind, 0, 2
+load initv, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_8
+jmp :endif_8
+:if_8
+jmp :print_init64
+:endif_8
+loada Pbarr, 0, 1
+stpushi 1
+loada zero, 0, 2
+stpushi 2
+loada c16, 0, 3
+stpushi 3
+loada two, 0, 4
+stpushi 4
+loada c65, 0, 5
+stpushi 5
+jsr :oclvmath_array_init_byte
+loada lbl_initbyteaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_initbyte
+loada x, 0, 1
+loada i, 0, 2
+load barr, 0, 3
+pushb 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada one, 0, 3
+addi 2, 3, 4
+load i, 0, 5
+pullqw 4, 5, 0
+loada i, 0, 2
+loada c16, 0, 4
+lsi 2, 4, 5
+load x, 0, 6
+pullqw 5, 6, 0
+loada x, 0, 1
+jmpi 1, :if_9
+jmp :endif_9
+:if_9
+jmp :print_initbyte
+:endif_9
+loada Pa, 0, 1
+stpushi 1
+loada slot0, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_push
+loada slot0, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_slotaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_slot
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_10
+jmp :endif_10
+:if_10
+jmp :print_slot
+:endif_10
+loada Pa, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada two, 0, 3
+stpushi 3
+loada c5, 0, 4
+stpushi 4
+jsr :oclmath_push
+loada slot1, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada c4, 0, 3
+stpushi 3
+loada c7, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_slotpartaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_slotpart
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_11
+jmp :endif_11
+:if_11
+jmp :print_slotpart
+:endif_11
+loada Pa, 0, 1
+stpushi 1
+loada slot0, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_push
+loada Pb, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_push
+loada slot0, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+loada slot2, 0, 5
+stpushi 5
+jsr :oclvmath_add_int_array
+loada slot2, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_addarrayaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_addarray
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_12
+jmp :endif_12
+:if_12
+jmp :print_addarray
+:endif_12
+loada slot0, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+loada slot2, 0, 5
+stpushi 5
+jsr :oclvmath_sub_int_array
+loada slot2, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_subarrayaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_subarray
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_13
+jmp :endif_13
+:if_13
+jmp :print_subarray
+:endif_13
+loada slot0, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+loada slot2, 0, 5
+stpushi 5
+jsr :oclvmath_mul_int_array
+loada slot2, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_mularrayaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_mularray
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_14
+jmp :endif_14
+:if_14
+jmp :print_mularray
+:endif_14
+loada slot0, 0, 1
+stpushi 1
+loada slot1, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+loada slot2, 0, 5
+stpushi 5
+jsr :oclvmath_div_int_array
+loada slot2, 0, 1
+stpushi 1
+loada Pout, 0, 2
+stpushi 2
+loada zero, 0, 3
+stpushi 3
+loada maxind, 0, 4
+stpushi 4
+jsr :oclmath_pull
+loada lbl_divarrayaddr, 0, 1
+intr0 6, 1, 0, 0
+intr0 7, 0, 0, 0
+loada zero, 0, 2
+load i, 0, 3
+pullqw 2, 3, 0
+loada zero, 0, 2
+load realind, 0, 3
+pullqw 2, 3, 0
+:print_divarray
+loada x, 0, 1
+loada realind, 0, 2
+load out, 0, 3
+pushqw 3, 2, 1
+intr0 4, 1, 0, 0
+intr0 7, 0, 0, 0
+loada i, 0, 3
+loada one, 0, 4
+addi 3, 4, 5
+load i, 0, 6
+pullqw 5, 6, 0
+loada int64_size, 0, 3
+addi 2, 3, 5
+load realind, 0, 6
+pullqw 5, 6, 0
+loada i, 0, 2
+loada maxind, 0, 5
+lseqi 2, 5, 6
+load x, 0, 7
+pullqw 6, 7, 0
+loada x, 0, 1
+jmpi 1, :if_15
+jmp :endif_15
+:if_15
+jmp :print_divarray
+:endif_15
+jsr :oclvmath_shutdown
+loada zero, 0, 1
+intr0 1, 1, 0, 0
+intr0 255, 1, 0, 0
+rts
+:oclmath_vect_init
+loada zero, 0, 0
+stpopi 1
+load mod@mathvectocl, 0, 2
+pullqw 1, 2, 0
+loada modulestr@mathvectocladdr, 0, 2
+intr0 0, 2, 1, 0
+loada mvect_add_int@mathvectocl, 0, 3
+loada mvect_add_intstr@mathvectocladdr, 0, 4
+intr0 2, 1, 3, 4
+loada mvect_sub_int@mathvectocl, 0, 5
+loada mvect_sub_intstr@mathvectocladdr, 0, 6
+intr0 2, 1, 5, 6
+loada mvect_mul_int@mathvectocl, 0, 7
+loada mvect_mul_intstr@mathvectocladdr, 0, 8
+intr0 2, 1, 7, 8
+loada mvect_div_int@mathvectocl, 0, 9
+loada mvect_div_intstr@mathvectocladdr, 0, 10
+intr0 2, 1, 9, 10
+loada mvect_add_int_array@mathvectocl, 0, 11
+loada mvect_add_int_arraystr@mathvectocladdr, 0, 12
+intr0 2, 1, 11, 12
+loada mvect_sub_int_array@mathvectocl, 0, 13
+loada mvect_sub_int_arraystr@mathvectocladdr, 0, 14
+intr0 2, 1, 13, 14
+loada mvect_mul_int_array@mathvectocl, 0, 15
+loada mvect_mul_int_arraystr@mathvectocladdr, 0, 16
+intr0 2, 1, 15, 16
+loada mvect_div_int_array@mathvectocl, 0, 17
+loada mvect_div_int_arraystr@mathvectocladdr, 0, 18
+intr0 2, 1, 17, 18
+loada mvect_add_double@mathvectocl, 0, 19
+loada mvect_add_doublestr@mathvectocladdr, 0, 20
+intr0 2, 1, 19, 20
+loada mvect_sub_double@mathvectocl, 0, 21
+loada mvect_sub_doublestr@mathvectocladdr, 0, 22
+intr0 2, 1, 21, 22
+loada mvect_mul_double@mathvectocl, 0, 23
+loada mvect_mul_doublestr@mathvectocladdr, 0, 24
+intr0 2, 1, 23, 24
+loada mvect_div_double@mathvectocl, 0, 25
+loada mvect_div_doublestr@mathvectocladdr, 0, 26
+intr0 2, 1, 25, 26
+loada mvect_add_double_array@mathvectocl, 0, 27
+loada mvect_add_double_arraystr@mathvectocladdr, 0, 28
+intr0 2, 1, 27, 28
+loada mvect_sub_double_array@mathvectocl, 0, 29
+loada mvect_sub_double_arraystr@mathvectocladdr, 0, 30
+intr0 2, 1, 29, 30
+loada mvect_mul_double_array@mathvectocl, 0, 31
+loada mvect_mul_double_arraystr@mathvectocladdr, 0, 32
+intr0 2, 1, 31, 32
+loada mvect_div_double_array@mathvectocl, 0, 33
+loada mvect_div_double_arraystr@mathvectocladdr, 0, 34
+intr0 2, 1, 33, 34
+loada mvect_min_int@mathvectocl, 0, 35
+loada mvect_min_intstr@mathvectocladdr, 0, 36
+intr0 2, 1, 35, 36
+loada mvect_max_int@mathvectocl, 0, 37
+loada mvect_max_intstr@mathvectocladdr, 0, 38
+intr0 2, 1, 37, 38
+loada mvect_min_double@mathvectocl, 0, 39
+loada mvect_min_doublestr@mathvectocladdr, 0, 40
+intr0 2, 1, 39, 40
+loada mvect_max_double@mathvectocl, 0, 41
+loada mvect_max_doublestr@mathvectocladdr, 0, 42
+intr0 2, 1, 41, 42
+loada mvect_sort_int_inc@mathvectocl, 0, 43
+loada mvect_sort_int_incstr@mathvectocladdr, 0, 44
+intr0 2, 1, 43, 44
+loada mvect_sort_int_dec@mathvectocl, 0, 45
+loada mvect_sort_int_decstr@mathvectocladdr, 0, 46
+intr0 2, 1, 45, 46
+loada mvect_sort_double_inc@mathvectocl, 0, 47
+loada mvect_sort_double_incstr@mathvectocladdr, 0, 48
+intr0 2, 1, 47, 48
+loada mvect_sort_double_dec@mathvectocl, 0, 49
+loada mvect_sort_double_decstr@mathvectocladdr, 0, 50
+intr0 2, 1, 49, 50
+loada mvect_average_int@mathvectocl, 0, 51
+loada mvect_average_intstr@mathvectocladdr, 0, 52
+intr0 2, 1, 51, 52
+loada mvect_average_double@mathvectocl, 0, 53
+loada mvect_average_doublestr@mathvectocladdr, 0, 54
+intr0 2, 1, 53, 54
+loada mvect_array_copy@mathvectocl, 0, 55
+loada mvect_array_copystr@mathvectocladdr, 0, 56
+intr0 2, 1, 55, 56
+loada mvect_array_clear@mathvectocl, 0, 57
+loada mvect_array_clearstr@mathvectocladdr, 0, 58
+intr0 2, 1, 57, 58
+loada mvect_array_search_int@mathvectocl, 0, 59
+loada mvect_array_search_intstr@mathvectocladdr, 0, 60
+intr0 2, 1, 59, 60
+loada mvect_array_search_double@mathvectocl, 0, 61
+loada mvect_array_search_doublestr@mathvectocladdr, 0, 62
+intr0 2, 1, 61, 62
+loada mvect_array_init_byte@mathvectocl, 0, 63
+loada mvect_array_init_bytestr@mathvectocladdr, 0, 64
+intr0 2, 1, 63, 64
+loada mvect_array_init_int64@mathvectocl, 0, 65
+loada mvect_array_init_int64str@mathvectocladdr, 0, 66
+intr0 2, 1, 65, 66
+loada mvect_shutdown@mathvectocl, 0, 67
+loada mvect_shutdownstr@mathvectocladdr, 0, 68
+intr0 2, 1, 67, 68
+loada mvect_push@mathvectocl, 0, 69
+loada mvect_pushstr@mathvectocladdr, 0, 70
+intr0 2, 1, 69, 70
+loada mvect_pull@mathvectocl, 0, 71
+loada mvect_pullstr@mathvectocladdr, 0, 72
+intr0 2, 1, 71, 72
+rts
+:oclvmath_add_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_add_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sub_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sub_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_mul_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_mul_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_div_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_div_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_add_int_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_add_int_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sub_int_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sub_int_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_mul_int_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_mul_int_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_div_int_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_div_int_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_add_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_add_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sub_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sub_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_mul_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_mul_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_div_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_div_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_add_double_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_add_double_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sub_double_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sub_double_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_mul_double_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_mul_double_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_div_double_array
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_div_double_array@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_min_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_min_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_max_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_max_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_min_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_min_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_max_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_max_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sort_int_inc
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sort_int_inc@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_sort_int_dec
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_sort_int_dec@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_average_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_average_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_average_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_average_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_copy
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_copy@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_clear
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_clear@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_search_int
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_search_int@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_search_double
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_search_double@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_init_byte
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_init_byte@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_array_init_int64
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_array_init_int64@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclvmath_shutdown
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_shutdown@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclmath_push
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_push@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+:oclmath_pull
+loada zero, 0, 0
+loada mod@mathvectocl, 0, 1
+loada mvect_pull@mathvectocl, 0, 2
+intr0 3, 1, 2, 0
+rts
+.cend

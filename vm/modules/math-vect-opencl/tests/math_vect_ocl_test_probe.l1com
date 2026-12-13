@@ -1,0 +1,66 @@
+// math_vect_ocl_test_probe.l1com
+//
+// OpenCL availability probe for the math-vect OpenCL test suite.
+//
+// It loads the module, runs one small int64 add on the GPU and checks every
+// result element.  Exit code 0 means a working OpenCL GPU device was found,
+// exit code 1 means the device or the module is not usable.  run-tests.sh
+// uses this to decide whether the GPU tests can run.
+
+#include <math_vect_ocl_test_macros.l1h>
+
+(main func)
+    (set const-int64 1 zero 0)
+    (set const-int64 1 one 1)
+    (set int64 1 c2 2)
+    (set int64 1 c3 3)
+    (set int64 1 c4 4)
+    (set int64 1 c5 5)
+    (set int64 1 c6 6)
+    (set const-int64 1 maxind 3)
+    (set const-int64 1 int64_size 8)
+    (set int64 1 i 0)
+    (set int64 1 realind 0)
+    (set int64 1 x 0)
+    (set int64 1 flag 0)
+    (set int64 1 rc 0)
+
+    // a = {1,2,3,4}, add 2 -> {3,4,5,6}
+    (set int64 4 a 1 2 3 4)
+    (set int64 4 out 0)
+    (set int64 1 Pa 0)
+    (set int64 1 Pout 0)
+
+    (zero :oclmath_vect_init !)
+    (a Pa pointer)
+    (out Pout pointer)
+
+    (Pa zero maxind c2 Pout :oclvmath_add_int !)
+
+    (zero realind :=)
+    (out [ realind ] x =)
+    (((x c3 !=) flag :=) flag if)
+        (one rc :=)
+    (endif)
+    ((realind int64_size +) realind :=)
+    (out [ realind ] x =)
+    (((x c4 !=) flag :=) flag if)
+        (one rc :=)
+    (endif)
+    ((realind int64_size +) realind :=)
+    (out [ realind ] x =)
+    (((x c5 !=) flag :=) flag if)
+        (one rc :=)
+    (endif)
+    ((realind int64_size +) realind :=)
+    (out [ realind ] x =)
+    (((x c6 !=) flag :=) flag if)
+        (one rc :=)
+    (endif)
+
+    (:oclvmath_shutdown !)
+    (zero :oclt_free_mod !)
+    (rc :oclt_exit !)
+(funcend)
+
+#include <math-lib-vect-opencl.l1h>

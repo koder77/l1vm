@@ -1,0 +1,166 @@
+// math_vect_ocl_test_cpu.l1com
+//
+// Tests the CPU-only sort functions of the math-vect OpenCL module.  These do
+// not touch the OpenCL device, so the test also exercises the module on hosts
+// without a usable GPU.  The full stdout is diffed against
+// math_vect_ocl_test_cpu.expected.
+//
+// Build (see run-tests.sh):
+//     l1pre math_vect_ocl_test_cpu.l1com <out>.pre.l1com <include>/ <tests>/
+//     l1com <out>.pre.l1com
+// Run:
+//     l1vm ./<out>.pre -q
+
+#include <math_vect_ocl_test_macros.l1h>
+
+(main func)
+    (set const-int64 1 zero 0)
+    (set const-int64 1 one 1)
+    (set int64 1 c3 3)
+    (set const-int64 1 maxind 7)
+    (set const-int64 1 int64_size 8)
+    (set int64 1 i 0)
+    (set int64 1 realind 0)
+    (set int64 1 x 0)
+    (set double 1 xd 0.0)
+    (set int64 1 flag 0)
+
+    (set int64 8 iinc 7 3 9 1 5 2 8 4)
+    (set int64 8 idec 7 3 9 1 5 2 8 4)
+    (set int64 8 ipart 7 3 9 1 5 2 8 4)
+    (set double 8 dinc 7.5 3.25 9.0 1.25 5.5 2.75 8.0 4.0)
+    (set double 8 ddec 7.5 3.25 9.0 1.25 5.5 2.75 8.0 4.0)
+    (set double 8 dpart 7.5 3.25 9.0 1.25 5.5 2.75 8.0 4.0)
+
+    (set int64 1 Piinc 0)
+    (set int64 1 Pidec 0)
+    (set int64 1 Pipart 0)
+    (set int64 1 Pdinc 0)
+    (set int64 1 Pddec 0)
+    (set int64 1 Pdpart 0)
+
+    (set string s lbl_intinc "CPU_INT_SORT_INC")
+    (set string s lbl_intdec "CPU_INT_SORT_DEC")
+    (set string s lbl_intpart "CPU_INT_SORT_PARTIAL")
+    (set string s lbl_dinc "CPU_DOUBLE_SORT_INC")
+    (set string s lbl_ddec "CPU_DOUBLE_SORT_DEC")
+    (set string s lbl_dpart "CPU_DOUBLE_SORT_PARTIAL")
+
+    (zero :oclmath_vect_init !)
+
+    (iinc Piinc pointer)
+    (idec Pidec pointer)
+    (ipart Pipart pointer)
+    (dinc Pdinc pointer)
+    (ddec Pddec pointer)
+    (dpart Pdpart pointer)
+
+    // ----------------------------------------------------------------- int64
+    (Piinc maxind :oclvmath_sort_int_inc !)
+    (lbl_intinc :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_intinc)
+    (iinc [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_intinc jmp)
+    (endif)
+
+    (Pidec maxind :oclvmath_sort_int_dec !)
+    (lbl_intdec :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_intdec)
+    (idec [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_intdec jmp)
+    (endif)
+
+    // sort(ptr, end) sorts end+1 elements: only the first 4 here
+    (Pipart c3 :oclvmath_sort_int_inc !)
+    (lbl_intpart :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_intpart)
+    (ipart [ realind ] x =)
+    (x :oclt_print_i !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) x :=) x if)
+        (:print_intpart jmp)
+    (endif)
+
+    // ---------------------------------------------------------------- double
+    (Pdinc maxind :oclvmath_sort_double_inc !)
+    (lbl_dinc :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_dinc)
+    (dinc [ realind ] xd =)
+    (xd :oclt_print_d !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) flag :=) flag if)
+        (:print_dinc jmp)
+    (endif)
+
+    (Pddec maxind :oclvmath_sort_double_dec !)
+    (lbl_ddec :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_ddec)
+    (ddec [ realind ] xd =)
+    (xd :oclt_print_d !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) flag :=) flag if)
+        (:print_ddec jmp)
+    (endif)
+
+    (Pdpart c3 :oclvmath_sort_double_inc !)
+    (lbl_dpart :oclt_print_s !)
+    (:oclt_print_n !)
+    (zero i :=)
+    (zero realind :=)
+    (:print_dpart)
+    (dpart [ realind ] xd =)
+    (xd :oclt_print_d !)
+    (:oclt_print_n !)
+    ((i one +) i :=)
+    ((realind int64_size +) realind :=)
+    (((i maxind <=) flag :=) flag if)
+        (:print_dpart jmp)
+    (endif)
+
+    // ------------------------------------------------------------------ finish
+    (:oclvmath_shutdown !)
+    (zero :oclt_free_mod !)
+    (zero :oclt_exit !)
+(funcend)
+
+#include <math-lib-vect-opencl.l1h>
+
+// The installed math-lib-vect-opencl.l1h registers the double sort functions
+// (numbers 22 and 23) but ships no wrapper functions for them.
+(oclvmath_sort_double_inc func)
+    (3 mod@mathvectocl mvect_sort_double_inc@mathvectocl 0 intr0)
+(funcend)
+(oclvmath_sort_double_dec func)
+    (3 mod@mathvectocl mvect_sort_double_dec@mathvectocl 0 intr0)
+(funcend)
