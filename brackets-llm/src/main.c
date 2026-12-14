@@ -512,22 +512,65 @@ static void derive_name(const char *text, char *out_name, size_t outname_sz)
 }
 
 /*
+ * A quick completeness score for an extracted Brackets block. Higher is
+ * better. This lets us prefer a full program over a fragment when a reply
+ * contains several fenced blocks.
+ */
+static int code_completeness(const char *code)
+{
+    int score = 0;
+    if (!code)
+        return -1;
+    if (strstr(code, "(main func)"))
+        score += 4;
+    if (strstr(code, "(:main jmp)"))
+        score += 2;
+    if (strstr(code, "#include"))
+        score += 1;
+    if (strstr(code, "(funcend)"))
+        score += 2;
+    if (strstr(code, ":exit"))
+        score += 1;
+    return score;
+}
+
+/* True when a fenced block looks like Brackets/L1VM code. */
+static int looks_like_l1com(const char *block, const char *tag, size_t taglen)
+{
+    if (!block)
+        return 0;
+    if (tag && taglen > 0) {
+        if ((taglen == 5 && strncmp(tag, "l1com", 5) == 0) ||
+            (taglen == 8 && strncmp(tag, "brackets", 8) == 0) ||
+            (taglen == 2 && strncmp(tag, "l1", 2) == 0) ||
+            (taglen == 3 && strncmp(tag, "l1c", 3) == 0))
+            return 1;
+    }
+    if (strstr(block, "(main func)") || strstr(block, "(main function"))
+        return 1;
+    if (strstr(block, "(:main jmp)") && strstr(block, "(funcend)"))
+        return 1;
+    if (strstr(block, "#include <intr-func.l1h>") && strstr(block, "(funcend)"))
+        return 1;
+    return 0;
+}
+
+/*
  * Extract the Brackets program from the model's response text.
- * Recognizes a fenced block ```l1com ... ``` or ```...``` that contains
- * "(main func)", or a "// filename.l1com" comment, or just a block whose
- * trimmed body starts with "(main func)". Returns a heap string or NULL.
- * If out_name != NULL, "name.l1com" is derived from a leading
- * "// name.l1com" comment if present.
+ * Recognizes fenced blocks (```l1com/```brackets/```l1 or plain ```) that
+ * contain Brackets code. Returns a heap string or NULL. If out_name != NULL,
+ * "name.l1com" is derived from a leading "// name.l1com" comment if present.
  *
  * When a reply contains several fenced blocks (for example a model that
- * echoes the old program before the corrected one), the *last* valid block
- * wins. The answer is normally at the end, and preferring it prevents an
- * echoed current version from being mistaken for the fix.
+ * echoes the old program before the corrected one), the *last* most-complete
+ * valid block wins. The answer is normally at the end, and preferring it
+ * prevents an echoed current version from being mistaken for the fix.
  */
 static char *extract_code(const char *text, char *out_name, size_t outname_sz)
 {
     const char *p = text;
     char *best = NULL;
+    int best_score = -1;
 
     if (out_name)
         out_name[0] = '\0';
@@ -536,14 +579,23 @@ static char *extract_code(const char *text, char *out_name, size_t outname_sz)
         return NULL;
 
     while ((p = strstr(p, "```")) != NULL) {
-        const char *start = p + 3;
-        const char *nl = strchr(start, '\n');
+        const char *tag = p + 3;
+        const char *nl = strchr(tag, '\n');
         const char *end;
-        size_t n;
+        const char *start;
+        size_t n, taglen;
         char *block;
 
         if (!nl)
             break;              /* unterminated fence info line */
+        /* trim whitespace from tag */
+        while (tag < nl && (*tag == ' ' || *tag == '\t'))
+            tag++;
+        taglen = (size_t)(nl - tag);
+        while (taglen > 0 && (tag[taglen - 1] == ' ' || tag[taglen - 1] == '\t' ||
+                              tag[taglen - 1] == '\r'))
+            taglen--;
+
         start = nl + 1;         /* fence info line ends at newline */
         end = strstr(start, "```");
         if (!end)
@@ -554,27 +606,64 @@ static char *extract_code(const char *text, char *out_name, size_t outname_sz)
         if (block) {
             memcpy(block, start, n);
             block[n] = '\0';
-            if (strstr(block, "(main func)") ||
-                strstr(block, "(main function")) {
-                free(best);
-                best = block;
-                if (out_name)
-                    derive_name(block, out_name, outname_sz);
+            if (looks_like_l1com(block, tag, taglen)) {
+                int score = code_completeness(block);
+                /* prefer higher completeness; for equal score prefer the
+                 * later block (the fix/answer is usually last) */
+                if (!best || score >= best_score) {
+                    free(best);
+                    best = block;
+                    best_score = score;
+                    if (out_name)
+                        derive_name(block, out_name, outname_sz);
+                } else {
+                    free(block);
+                }
             } else {
                 free(block);
             }
         }
         p = end + 3;
     }
-    if (best)
+    if (best) {
+        if (out_name && out_name[0] == '\0')
+            derive_name(text, out_name, outname_sz);
         return best;
+    }
 
     /* fallback: find "(main func)" and take to end of file (best-effort) */
     p = strstr(text, "(main func)");
+    if (!p)
+        p = strstr(text, "(:main jmp)");
     if (p) {
         char *block = strdup(p);
-        if (block && out_name)
-            derive_name(text, out_name, outname_sz);
+        if (block) {
+            /* trim trailing markdown prose after the last (funcend) */
+            char *last_end = NULL;
+            char *q = block;
+            while ((q = strstr(q, "(funcend)")) != NULL) {
+                last_end = q;
+                q += 9;
+            }
+            if (last_end) {
+                char *after = last_end + 9;
+                /* keep the line ending after the last funcend, but drop
+                 * obvious trailing prose/markdown */
+                char *nl2 = strchr(after, '\n');
+                if (nl2) {
+                    /* if there is more non-code text after, truncate */
+                    char *rest = nl2 + 1;
+                    while (*rest == '\n' || *rest == '\r')
+                        rest++;
+                    if (*rest && *rest != '(' && *rest != '#' && *rest != '/' &&
+                        strncmp(rest, "```", 3) != 0) {
+                        nl2[1] = '\0';
+                    }
+                }
+            }
+            if (out_name)
+                derive_name(text, out_name, outname_sz);
+        }
         return block;
     }
     return NULL;
@@ -844,6 +933,138 @@ static int undefined_symbol_name(const char *msg, char *out, size_t outsz)
 }
 
 /*
+ * Lightweight static sanity checks for common Brackets mistakes. This is not
+ * a compiler; it catches high-confidence structural issues so the fix prompt
+ * can point at them even when l1vm-lsp is unavailable or gives vague errors.
+ * Returns a heap string with findings, or NULL when nothing obvious is wrong.
+ */
+static char *static_sanity_hints(const char *code)
+{
+    SB b;
+    const char *p;
+    int has_main_jmp = 0, has_main = 0, has_funcend = 0, has_var_main = 0;
+    int has_intr = 0, has_exit = 0, has_zero = 0;
+    int bad_call = 0, bad_old_macro = 0, bad_trailing_comment = 0;
+    int bad_url_comment = 0, bad_set_no_tilde = 0;
+    char *out;
+    int line_no = 0;
+
+    if (!code || !*code)
+        return NULL;
+
+    has_main_jmp = (strstr(code, "(:main jmp)") != NULL);
+    has_main = (strstr(code, "(main func)") != NULL);
+    has_funcend = (strstr(code, "(funcend)") != NULL);
+    has_var_main = (strstr(code, "#var ~ main") != NULL);
+    has_intr = (strstr(code, "intr-func.l1h") != NULL || strstr(code, "intr.l1h") != NULL);
+    has_exit = (strstr(code, ":exit") != NULL);
+    /* global zero: (set ... zero 0) without ~ */
+    has_zero = (strstr(code, "(set int64 1 zero 0)") != NULL ||
+                strstr(code, "(set const-int64 1 zero 0)") != NULL);
+    bad_call = (strstr(code, "call)") != NULL);
+
+    /* line-based heuristics */
+    p = code;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[2048];
+        size_t n = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
+        const char *trim;
+        memcpy(line, p, n);
+        line[n] = '\0';
+        line_no++;
+        trim = line;
+        while (*trim == ' ' || *trim == '\t' || *trim == '\r')
+            trim++;
+
+        /* old macro style: print_s (var) / exit (zero) at start of line */
+        if (strncmp(trim, "print_", 6) == 0 || strncmp(trim, "exit (", 6) == 0 ||
+            strncmp(trim, "exit(", 5) == 0) {
+            /* allow the function-style "(... :print_s !)" form */
+            if (trim[0] != '(')
+                bad_old_macro = 1;
+        }
+
+        /* trailing // after code (not a comment-only line) */
+        if (trim[0] != '\0' && strncmp(trim, "//", 2) != 0) {
+            const char *sl = strstr(trim, "//");
+            if (sl && sl != trim) {
+                /* ignore if it's inside quotes (rough heuristic) */
+                int inq = 0;
+                const char *q;
+                int in_quotes = 0;
+                for (q = trim; q < sl; q++) {
+                    if (*q == '"') inq = !inq;
+                }
+                in_quotes = inq;
+                if (!in_quotes)
+                    bad_trailing_comment = 1;
+                else
+                    bad_url_comment = 1; /* // inside string literal */
+            }
+        }
+
+        /* set declaration without ~ (except zero) */
+        if (strncmp(trim, "(set ", 5) == 0 && !strstr(trim, " zero ") &&
+            !strstr(trim, " zero\t")) {
+            /* crude parse: (set TYPE SIZE NAME ... ) */
+            char type[64], name[256];
+            int size = 0;
+            if (sscanf(trim, "(set %63s %d %255s", type, &size, name) == 3) {
+                size_t nn = strlen(name);
+                /* strip trailing ) if captured */
+                while (nn > 0 && (name[nn - 1] == ')' || name[nn - 1] == '\r'))
+                    name[--nn] = '\0';
+                if (nn > 0 && name[nn - 1] != '~' && strcmp(name, "zero") != 0) {
+                    /* allow const names that may be globals in some styles? be conservative:
+                     * flag only obvious local-like names without ~ */
+                    bad_set_no_tilde = 1;
+                }
+            }
+        }
+
+        if (!eol)
+            break;
+        p = eol + 1;
+    }
+
+    sb_init(&b);
+    if (!has_main_jmp)
+        sb_add(&b, "  - Missing (:main jmp) as the first code line.\n");
+    if (!has_intr)
+        sb_add(&b, "  - Missing #include <intr-func.l1h> near the top.\n");
+    if (!has_main)
+        sb_add(&b, "  - Missing (main func) entry point.\n");
+    if (has_main && !has_var_main)
+        sb_add(&b, "  - Missing #var ~ main as the first line inside (main func).\n");
+    if (!has_funcend)
+        sb_add(&b, "  - Missing (funcend) terminator.\n");
+    if (!has_zero)
+        sb_add(&b, "  - Missing global (set int64 1 zero 0) declaration in main.\n");
+    if (!has_exit)
+        sb_add(&b, "  - Missing (zero :exit !) program exit.\n");
+    if (bad_call)
+        sb_add(&b, "  - Uses old call syntax 'call)'; use '!)' for function calls.\n");
+    if (bad_old_macro)
+        sb_add(&b, "  - Uses old macro style like 'print_s (x~)'; use '(x~ :print_s !)'.\n");
+    if (bad_trailing_comment)
+        sb_add(&b, "  - Has '//' trailing after code on a line; '//' comments out the WHOLE line. Move comments to their own line.\n");
+    if (bad_url_comment)
+        sb_add(&b, "  - Has '//' inside a string literal (e.g. a URL); this comments out the whole line. Build such strings from parts.\n");
+    if (bad_set_no_tilde)
+        sb_add(&b, "  - A (set ...) variable is declared without the required '~' suffix (except zero).\n");
+
+    if (sb_len(&b) == 0) {
+        sb_free(&b);
+        return NULL;
+    }
+    out = strdup(sb_cstr(&b));
+    sb_free(&b);
+    return out;
+}
+
+/*
  * Build a short, error-specific explanation to attach to the correction
  * prompt. A bare diagnostic ("undefined label 'foo'") does not tell a model
  * what to do; this turns the diagnostic family into an actionable rule and,
@@ -857,6 +1078,8 @@ static char *build_repair_hint(const LspDiagVec *v)
     int nseen = 0;
     size_t i;
     int undef = 0, unknown_var = 0, tilde = 0, no_end = 0, block = 0;
+    int const_expr = 0, bad_op = 0, slot_conflict = 0, str_overflow = 0;
+    int preproc = 0, bad_call = 0;
     char *out;
 
     if (!v || v->len == 0)
@@ -895,6 +1118,20 @@ static char *build_repair_hint(const LspDiagVec *v)
             diag_msg_has(msg, "without precondition-end") ||
             diag_msg_has(msg, "without postcondition-end"))
             block = 1;
+        /* preprocessor/compiler "variable: '42' not defined!" or similar */
+        if (diag_msg_has(msg, "not defined") &&
+            (diag_msg_has(msg, "variable") || diag_msg_has(msg, "Variable")))
+            const_expr = 1;
+        if (diag_msg_has(msg, "unknown operator") || diag_msg_has(msg, "unknown opcode"))
+            bad_op = 1;
+        if (diag_msg_has(msg, "index already in use"))
+            slot_conflict = 1;
+        if (diag_msg_has(msg, "string overflow") || diag_msg_has(msg, "dest string overflow"))
+            str_overflow = 1;
+        if (diag_msg_has(msg, "checkdef") || diag_msg_has(msg, "preprocessor"))
+            preproc = 1;
+        if (diag_msg_has(msg, "call)"))
+            bad_call = 1;
     }
 
     if (undef) {
@@ -927,6 +1164,13 @@ static char *build_repair_hint(const LspDiagVec *v)
             "need an init call such as (zero :string_init !)):\n");
         sb_add(&hints, g_builtin_function_reference);
     }
+    if (const_expr) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: constant/bare value used where a variable is required ---\n"
+            "Brackets does not allow bare numeric/string constants in expressions or\n"
+            "function calls. Declare the value with (set ...) and use the variable.\n"
+            "Example: (set int64 1 c42~ 42) then use c42~ (never '42' directly).\n");
+    }
     if (tilde) {
         sb_add(&hints,
             "\n--- DIAGNOSIS: missing '~' suffix ---\n"
@@ -955,6 +1199,37 @@ static char *build_repair_hint(const LspDiagVec *v)
             "Every (if) needs (endif), (if+) needs (else) and (endif),\n"
             "(for) needs (next), (do) needs (while-cond), (switch) needs\n"
             "(switchend). Add the missing terminator; do not delete the opener.\n");
+    }
+    if (bad_op) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: unknown operator / syntax form ---\n"
+            "Check expression and array syntax. Math is infix: (x~ + y~ z~ :=).\n"
+            "Array read: (array~ [ off~ ] dest~ =)  Array write: (v~ array~ [ off~ ] =)\n"
+            "Use only variables (no bare constants) and keep := at the end of math.\n");
+    }
+    if (slot_conflict) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: module slot conflict ---\n"
+            "Each library uses its OWN module slot number as the first init/open arg.\n"
+            "Example: (zero :math_init !) and (one width~ height~ bit~ zero :sdl_open_screen !).\n"
+            "Never reuse the same slot for two different libraries.\n");
+    }
+    if (str_overflow) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: string destination too small ---\n"
+            "Declare the destination string with an explicit size large enough for the\n"
+            "combined result, e.g. (set string 64 dest~ \"Hello\") before string_cat.\n");
+    }
+    if (preproc) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: preprocessor/include issue ---\n"
+            "Macro/intrinsic headers go at the TOP (before main). Library function\n"
+            "headers go at the END of the file, after main's (funcend).\n");
+    }
+    if (bad_call) {
+        sb_add(&hints,
+            "\n--- DIAGNOSIS: wrong call syntax ---\n"
+            "Use (args :func !) for calls. Never use call).\n");
     }
 
     if (sb_len(&hints) == 0) {
@@ -1261,7 +1536,13 @@ static char *lsp_summary_for_write(LspClient *lsp, const char *path)
     unlink(checkpath);
 
     if (ck != 0) {
+        char *sanity = static_sanity_hints(buf);
         sb_add(&b, "LSP check: FAILED (l1vm-lsp not available or timed out)");
+        if (sanity) {
+            sb_add(&b, "\nStatic sanity checks (no LSP, but these issues look wrong):\n");
+            sb_add(&b, sanity);
+            free(sanity);
+        }
     } else {
         for (i = 0; i < diags.len; i++)
             if (diags.items[i].severity == 1)
@@ -1274,10 +1555,16 @@ static char *lsp_summary_for_write(LspClient *lsp, const char *path)
                                                   8);
             char *wtext = format_location_warnings(&diags, buf, 8);
             char *hint = build_repair_hint(&diags);
+            char *sanity = static_sanity_hints(buf);
             sb_printf(&b, "LSP check: %d error%s. Fix the listed lines with "
                           "edit_file (or write_file) before continuing:\n%s%s%s",
                       nerr, nerr == 1 ? "" : "s", ctx ? ctx : "",
                       wtext ? wtext : "", hint ? hint : "");
+            if (sanity) {
+                sb_add(&b, "Static sanity checks:\n");
+                sb_add(&b, sanity);
+                free(sanity);
+            }
             free(ctx);
             free(wtext);
             free(hint);
@@ -1529,6 +1816,15 @@ static int code_workflow(LspClient *lsp, Hist *hist, LlmProvider *prov,
                     free(hint);
                 }
             }
+            {
+                char *sanity = static_sanity_hints(code);
+                if (sanity) {
+                    sb_add(&fix,
+                        "\n--- STATIC SANITY CHECKS (high-confidence issues) ---\n");
+                    sb_add(&fix, sanity);
+                    free(sanity);
+                }
+            }
 
             sb_printf(&fix,
                 "\nRules for the fix:\n"
@@ -1536,6 +1832,9 @@ static int code_workflow(LspClient *lsp, Hist *hist, LlmProvider *prov,
                 "- Fix every listed error and do not introduce new ones.\n"
                 "- Keep the same filename comment and the same program structure.\n"
                 "- The corrected program MUST differ from the current version.\n"
+                "- Use only variables (no bare constants) in expressions/calls.\n"
+                "- Use '!)' for calls (never call)), and '(x~ :print_s !)' style.\n"
+                "- Comments '//' must be on their own line (never trailing, never inside strings).\n"
                 "- Output only the complete corrected program in one ```l1com "
                 "block.\n");
 
