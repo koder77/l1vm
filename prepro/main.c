@@ -70,6 +70,9 @@
 
 #define LABEL_SB      ":"
 
+#define BRACKET_OPEN_SB "("
+#define BRACKET_CLOSE_SB ")"
+
 // for generating documentation file
 FILE *docuptr;
 U1 documentation_on = 0;     // if set to 1 then write the following lines into docu file
@@ -1368,6 +1371,31 @@ S2 include_file (U1 *line_str)
 			pos = searchstr (buf, (U1 *) COMMENT_SB, 0, 0, TRUE);
 			if (pos >= 0)
 			{
+				{
+					S4 bracket_open;
+					bracket_open = searchstr (buf, (U1 *) BRACKET_OPEN_SB, 0, 0, TRUE);
+					if (bracket_open >= 0)
+					{
+						if (bracket_open < pos)
+						{
+							return_error = 1;
+
+							printf ("error: line comment at end of line, not beginning of line:\n");
+							if (file_inside == 0)
+							{
+								printf ("line: %lli\n", linenum);
+							}
+							else
+							{
+								printf ("file: %s: line: %lli\n", files[file_index].name, files[file_index].linenum);
+							}
+							printf ("> %s\n\n", buf);
+							return (1);
+						}
+						// EDIT NEU
+					}
+				}
+
 				// line is comment, skip it!
 				if (fprintf (foutptr, "\n") < 0)
 				{
@@ -1382,6 +1410,31 @@ S2 include_file (U1 *line_str)
 			pos = searchstr (buf, (U1 *) COMMENT_COMP_SB, 0, 0, TRUE);
 			if (pos >= 0)
 			{
+				{
+					S4 bracket_open;
+					bracket_open = searchstr (buf, (U1 *) BRACKET_OPEN_SB, 0, 0, TRUE);
+					if (bracket_open >= 0)
+					{
+						if (bracket_open < pos)
+						{
+							return_error = 1;
+
+							printf ("error: line comment at end of line, not beginning of line:\n");
+							if (file_inside == 0)
+							{
+								printf ("line: %lli\n", linenum);
+							}
+							else
+							{
+								printf ("file: %s: line: %lli\n", files[file_index].name, files[file_index].linenum);
+							}
+							printf ("> %s\n\n", buf);
+							return (1);
+						}
+						// EDIT NEU
+					}
+				}
+
 				// normal compiler comment:
 				// save line and continue!
 				if (fprintf (foutptr, "%s", buf) < 0)
@@ -2379,6 +2432,31 @@ int main (int ac, char *av[])
 			pos = searchstr (buf, (U1 *) COMMENT_SB, 0, 0, TRUE);
 			if (pos >= 0)
 			{
+				{
+					S4 bracket_open;
+					bracket_open = searchstr (buf, (U1 *) BRACKET_OPEN_SB, 0, 0, TRUE);
+					if (bracket_open >= 0)
+					{
+						if (bracket_open < pos)
+						{
+							return_error = 1;
+
+							printf ("error: line comment at end of line, not beginning of line:\n");
+							if (file_inside == 0)
+							{
+								printf ("line: %lli\n", linenum);
+							}
+							else
+							{
+								printf ("file: %s: line: %lli\n", files[file_index].name, files[file_index].linenum);
+							}
+							printf ("> %s\n\n", buf);
+							return (1);
+						}
+						// EDIT NEU
+					}
+				}
+
 				// line is comment, skip it!
 				if (fprintf (foutptr, "\n") < 0)
 				{
@@ -2395,6 +2473,31 @@ int main (int ac, char *av[])
 			pos = searchstr (buf, (U1 *) COMMENT_COMP_SB, 0, 0, TRUE);
 			if (pos >= 0)
 			{
+				{
+					S4 bracket_open;
+					bracket_open = searchstr (buf, (U1 *) BRACKET_OPEN_SB, 0, 0, TRUE);
+					if (bracket_open >= 0)
+					{
+						if (bracket_open < pos)
+						{
+							return_error = 1;
+
+							printf ("error: line comment at end of line, not beginning of line:\n");
+							if (file_inside == 0)
+							{
+								printf ("line: %lli\n", linenum);
+							}
+							else
+							{
+								printf ("file: %s: line: %lli\n", files[file_index].name, files[file_index].linenum);
+							}
+							printf ("> %s\n\n", buf);
+							return (1);
+						}
+						// EDIT NEU
+					}
+				}
+
 				// normal compiler comment:
 				// save line and continue!
 				if (fprintf (foutptr, "%s", buf) < 0)
@@ -2415,7 +2518,6 @@ int main (int ac, char *av[])
 				documentation_on = 1;
 				continue;
 			}
-
 			// printf ("'%s'\n", buf);
 
 			pos = searchstr (buf, (U1 *) "#", 0, 0, TRUE);

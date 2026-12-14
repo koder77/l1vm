@@ -8,7 +8,10 @@ L1VM (4.0.0)
 	L1VM-LSP: removed poll and replaced it with select.
 	Optimizer: replaced getline by fgets.
 
--- Stefan Pietzonke <info@midnight-coding.de> Fri 11 December 2026 21:50 +010
+	Compiler/preprocessor: comments must be begin at the beginning of a line!
+	To get the comment behind code errors!
+
+-- Stefan Pietzonke <info@midnight-coding.de> Mon 14 December 2026 21:13 +010
 
 L1VM (3.9.1)
 	Linter update: added more checks.

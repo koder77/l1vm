@@ -7507,6 +7507,7 @@ S2 check_file_ending (U1 *name)
 S2 check_comment (U1 *line)
 {
 	S4 slen, pos, i, j;
+	S4 bracket_open, bracket_close;
 
 	slen = strlen_safe ((const char *) line, MAXLINELEN);
 	if (slen == 0)
@@ -7534,6 +7535,22 @@ S2 check_comment (U1 *line)
 				}
 			}
 		}
+
+		// check if // is at the end of line
+		bracket_open = searchstr (line, (U1 *) BRACKET_OPEN_SB, 0, 0, TRUE);
+		bracket_close = searchstr (line, (U1 *) BRACKET_CLOSE_SB, 0, 0, TRUE);
+
+		if (bracket_open >= 0 && bracket_close >= 0)
+		{
+			if (bracket_open < pos && bracket_close < pos)
+			{
+				// comment slashes behind (), not a whole comment line!
+				//
+				printf ("compiler: check_comment: found // after () !\n");
+				return (0);
+			}
+		}
+
 		return (1);  // found real comment
 	}
 	else

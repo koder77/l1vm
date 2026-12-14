@@ -20,6 +20,10 @@
  #ifndef _COMP_MAIN_H_
  #define _COMP_MAIN_H_
 
+#define BRACKET_OPEN_SB "("
+#define BRACKET_CLOSE_SB ")"
+
+
  struct ast
  {
  	U1 expr[MAXEXPRESSION][MAXARGS][MAXSTRLEN];
