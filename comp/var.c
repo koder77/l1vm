@@ -37,7 +37,7 @@ extern U1 inside_intr;
 
 // protos
 U1 checkdigit (U1 *str);
-size_t strlen_safe (const char *str, int maxlen);
+size_t strlen_safe (const char *str, S8 maxlen);
 S2 searchstr (U1 *str, U1 *srchstr, S2 start, S2 end, U1 case_sens);
 S2 getvartype (U1 *name);
 
