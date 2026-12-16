@@ -11,7 +11,11 @@ L1VM (4.0.0)
 	Compiler/preprocessor: comments must be begin at the beginning of a line!
 	To get the comment behind code errors!
 
--- Stefan Pietzonke <info@midnight-coding.de> Mon 14 December 2026 21:13 +010
+	Linter now has a "-strict" flag which sets new checks: variables used without a value.
+	Pointers not set to a variable before use. Check if a function which has return values
+	returns values before function returns.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Wed 16 December 2026 21:00 +010
 
 L1VM (3.9.1)
 	Linter update: added more checks.

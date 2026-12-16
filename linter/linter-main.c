@@ -52,6 +52,9 @@ U1 found_exit = 0;
 // and show an error if no protos are found
 U1 func_strict = 0;
 
+// CLI strict mode: enable extra checks (Infer/CBMC-like)
+U1 strict_mode = 0;
+
 // string functions ===============================================================================
 // protos
 char *fgets_uni (char *str, int len, FILE *fptr);
@@ -1118,7 +1121,14 @@ void warn_uninitialized (U1 *name, U1 *line)
 
     vars[vi].warned_uninit = 1;
     linter_warnings++;
-    printf ("linter error: variable '%s' is used before it is initialized!\n", name);
+    if (strict_mode == 1)
+    {
+        printf ("linter error (strict): variable '%s' is used before it is set (initialized) — unset value read!\n", name);
+    }
+    else
+    {
+        printf ("linter error: variable '%s' is used before it is initialized!\n", name);
+    }
     printf (" > %s\n", line);
 }
 
@@ -5440,7 +5450,14 @@ S2 safety_check_line (U1 *line)
                 {
                     if (vars[vi].pointer_set == 0)
                     {
-                        printf ("linter error: pointer '%s' is used before it was set by a 'pointer' instruction!\n", name);
+                        if (strict_mode == 1)
+                        {
+                            printf ("linter error (strict): pointer '%s' used before being set by a 'pointer' instruction (unset pointer dereference/use)!\n", name);
+                        }
+                        else
+                        {
+                            printf ("linter error: pointer '%s' is used before it was set by a 'pointer' instruction!\n", name);
+                        }
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6939,8 +6956,16 @@ S2 parse_line (U1 *line)
             {
                 // the path sensitive analysis found a path which falls through
                 // the end of a function which has to return a value
-                printf ("linter error: logical bug: function '%s' can reach (funcend) without a return value!\n",
-                        function_name_current);
+                if (strict_mode == 1)
+                {
+                    printf ("linter error (strict): function '%s' has a path that does not end with an explicit (return) (required because it declares return args)!\n",
+                            function_name_current);
+                }
+                else
+                {
+                    printf ("linter error: logical bug: function '%s' can reach (funcend) without a return value!\n",
+                            function_name_current);
+                }
                 return (1);
             }
             function_return = 0;  // reset
@@ -8411,7 +8436,15 @@ S2 parse_line (U1 *line)
 
         if (stpush_found == 0)
         {
-            printf ("parse-line: error: no return variables found!\n");
+            if (strict_mode == 1 && return_args_i != -1 && return_args[return_args_i].args > 0)
+            {
+                printf ("linter error (strict): function '%s' must push %i return value(s) via stpush before (return)!\n",
+                        function_name_current, return_args[return_args_i].args);
+            }
+            else
+            {
+                printf ("parse-line: error: no return variables found!\n");
+            }
             return (1);
         }
 
@@ -9998,6 +10031,8 @@ int main (int ac, char *av[])
     FILE *flint_status = NULL;
     U1 flint_status_file[MAXSTRLEN + 1];
     S4 file_name_len = 0;
+    S4 ai = 1;
+    char *input_file = NULL;
 
     char *read = NULL;
     U1 ok = 0;
@@ -10008,24 +10043,53 @@ int main (int ac, char *av[])
     S2 func_stricton = 0;
     U1 do_lint = 1; // switch linting on and off
 
-    if (ac < 2)
+    strict_mode = 0;
+    while (ai < ac)
+    {
+        if (strcmp (av[ai], "-strict") == 0 || strcmp (av[ai], "--strict") == 0)
+        {
+            strict_mode = 1;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "-h") == 0 || strcmp (av[ai], "--help") == 0)
+        {
+            printf("l1vm-linter %s\n", VM_VERSION_STR);
+            printf ("l1vm-linter [-strict] <program>\n");
+            cleanup ();
+            exit (0);
+        }
+        if (input_file == NULL)
+        {
+            input_file = av[ai];
+        }
+        ai++;
+    }
+    if (strict_mode == 1)
+    {
+        flow_logic_strict = 1;
+        flow_assert_strict = 1;
+        func_strict = 1;
+    }
+
+    if (input_file == NULL)
     {
          printf("l1vm-linter %s\n", VM_VERSION_STR);
-         printf ("l1vm-linter <program>\n");
+         printf ("l1vm-linter [-strict] <program>\n");
          cleanup ();
          exit (1);
     }
 
-    file_name_len = strlen_safe (av[1], MAXSTRLEN);
+    file_name_len = strlen_safe (input_file, MAXSTRLEN);
     if (file_name_len >= MAXSTRLEN - 14)
     {
        // error can't open input file
-		printf ("ERROR: input file name overflow: '%s' !\n", av[1]);
+		printf ("ERROR: input file name overflow: '%s' !\n", input_file);
 		exit (1);
 	}
 
     // flint status file
-    strcpy ((char *) flint_status_file, av[1]);
+    strcpy ((char *) flint_status_file, input_file);
     strcat ((char *) flint_status_file, ".l1lint");
 
     flint_status = fopen ((const char *) flint_status_file, "w");
@@ -10045,11 +10109,11 @@ int main (int ac, char *av[])
     fclose (flint_status);
 
     // open input file
-	finptr = fopen (av[1], "r");
+	finptr = fopen (input_file, "r");
 	if (finptr == NULL)
 	{
 		// error can't open input file
-		printf ("ERROR: can't open input file: '%s' !\n", av[1]);
+		printf ("ERROR: can't open input file: '%s' !\n", input_file);
 		exit (1);
 	}
 
@@ -10080,7 +10144,7 @@ int main (int ac, char *av[])
      // collect all function bodies for the interprocedural analysis. The
      // function rewinds the input file when it is done.
      ip_budget = 2000000;
-     (void) ip_collect_functions (finptr, av[1]);
+     (void) ip_collect_functions (finptr, input_file);
 
      // dummys
      /*
@@ -10267,7 +10331,7 @@ int main (int ac, char *av[])
     // Optional path-sensitive constraint solving with exact 64 bit L1VM
     // semantics. It complements the interval analysis and only reports
     // findings which are proven from the collected path constraints.
-    linter_solver_file (av[1]);
+    linter_solver_file (input_file);
 
     // check if exit interrupt was found
     if (found_exit == 0)
