@@ -123,6 +123,9 @@ struct vars
     U1 heap_origin;             // 0 = unknown, 1 = points to object/stack, 2 = heap memory
     U1 ptr_off_known;           // 1 = pointer offset is known at compile time
     S8 ptr_off ALIGN;           // known pointer offset from the start of the object
+
+    // strict-mode liveness (dead store detection)
+    U1 write_pending;           // 1 = written but not read since last write
 };
 
 struct vars *vars;
@@ -244,6 +247,7 @@ S2 ip_find_func (U1 *name);
 U1 pointer_strict = 0;
 
 S8 linenum ALIGN = 0;
+const char *current_input_file = NULL;
 
 // for included files
 #define FILENAME_START_SB   "FILE:"
@@ -260,6 +264,18 @@ struct file
 struct file files[FILES_MAX];
 S8 file_index ALIGN = 0;
 U1 file_inside = 0;
+
+void print_lint_location (void)
+{
+    if (file_inside == 1 && file_index >= 0 && file_index < FILES_MAX)
+    {
+        printf ("file: '%s' line: %lli\n", (const char *) files[file_index].name, files[file_index].linenum);
+    }
+    else
+    {
+        printf ("file: '%s' line: %lli\n", current_input_file != NULL ? current_input_file : "(unknown)", linenum);
+    }
+}
 
 
 // for functions, to check if (return) was used in function
@@ -1075,6 +1091,28 @@ U1 var_is_pointer_candidate (U1 *name)
     return (0);
 }
 
+/* forward declarations (defined later in file) */
+extern U1 flow_reachable;
+extern U1 *flow_current_line;
+
+void mark_var_read (U1 *name)
+{
+    S8 vi ALIGN = find_var_index (name);
+    if (vi >= 0)
+    {
+        vars[vi].write_pending = 0;
+    }
+}
+
+void clear_all_write_pending (void)
+{
+    S8 i ALIGN;
+    for (i = 0; i <= vars_ind; i++)
+    {
+        vars[i].write_pending = 0;
+    }
+}
+
 void mark_var_written (U1 *name)
 {
     S8 vi ALIGN;
@@ -1086,6 +1124,8 @@ void mark_var_written (U1 *name)
         {
             ip_written[vi] = 1;
         }
+        /* dead store detection: disabled by default (too many false positives on real code).
+         * Keep write_pending tracking infrastructure for future refinement. */
         vars[vi].initialized = 1;
         vars[vi].pointer_set = 1;
         vars[vi].value_known = 0;
@@ -1098,6 +1138,7 @@ void mark_var_written (U1 *name)
         vars[vi].freed = 0;
         vars[vi].warned_null = 0;
         vars[vi].warned_freed = 0;
+        vars[vi].write_pending = 1;
     }
 }
 
@@ -1129,6 +1170,7 @@ void warn_uninitialized (U1 *name, U1 *line)
     {
         printf ("linter error: variable '%s' is used before it is initialized!\n", name);
     }
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -1988,6 +2030,7 @@ U1 flow_reachable = 1;
 S8 flow_stack_depth ALIGN = 0;
 U1 flow_stack_known = 1;
 U1 flow_loop_widen = 0;
+U1 *flow_current_line = NULL;
 
 // pending result of a library / allocation call, consumed by the next stpop
 U1 pending_alloc = 0;
@@ -2150,6 +2193,7 @@ void warn_condition_truth (S2 truth, U1 *line)
     {
         printf ("linter error: logical bug: condition is always false, the then branch is dead code!\n");
     }
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -2158,6 +2202,7 @@ void warn_condition_contradiction (U1 *line)
     linter_warnings++;
     warn_line_mark (linenum);
     printf ("linter error: logical bug: condition can never be true here (it contradicts the preceding checks)!\n");
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -2166,6 +2211,7 @@ void warn_dead_loop (U1 *line)
     linter_warnings++;
     warn_line_mark (linenum);
     printf ("linter error: logical bug: loop condition is always false, the loop body is dead code!\n");
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -2173,6 +2219,7 @@ void warn_duplicate_case (S8 value, U1 *line)
 {
     linter_warnings++;
     printf ("linter error: logical bug: duplicate switch case value %lli!\n", value);
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -2287,6 +2334,7 @@ void warn_unreachable_code (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
     linter_warnings++;
     warn_line_mark (linenum);
     printf ("linter error: logical bug: unreachable code (control flow ends before this line)!\n");
+    print_lint_location ();
     printf (" > %s\n", line);
 }
 
@@ -2539,6 +2587,19 @@ void merge_flow_states_to_current (const struct flow_state *a, const struct flow
         flow_stack_depth = a->stack_depth;
         flow_stack_known = 1;
     }
+    else if (strict_mode == 1 && a->stack_known == 1 && b->stack_known == 1 &&
+             a->stack_depth != b->stack_depth)
+    {
+        printf ("linter error (strict): stack depth differs across control-flow paths (%lli vs %lli) in function '%s'!\n",
+                a->stack_depth, b->stack_depth, function_name_current);
+        print_lint_location ();
+        if (flow_current_line != NULL)
+        {
+            printf (" > %s\n", flow_current_line);
+        }
+        linter_warnings++;
+        flow_stack_known = 0;
+    }
     else
     {
         flow_stack_known = 0;
@@ -2601,6 +2662,30 @@ void merge_into_captured_state (struct flow_state *a, const struct flow_state *b
             a->v[i].str_len != b->v[i].str_len)
         {
             a->v[i].str_len_known = 0;
+        }
+    }
+
+    /* stack balance across joined control-flow paths */
+    if (a->stack_known == 1 && b->stack_known == 1 && a->stack_depth != b->stack_depth)
+    {
+        if (strict_mode == 1)
+        {
+            printf ("linter error (strict): stack depth differs across control-flow paths (%lli vs %lli) in function '%s'!\n",
+                    a->stack_depth, b->stack_depth, function_name_current);
+            print_lint_location ();
+            if (flow_current_line != NULL)
+            {
+                printf (" > %s\n", flow_current_line);
+            }
+            linter_warnings++;
+        }
+        a->stack_known = 0;
+    }
+    else if (!(a->stack_known == 1 && b->stack_known == 1 && a->stack_depth == b->stack_depth))
+    {
+        if (a->stack_known == 0 || b->stack_known == 0)
+        {
+            a->stack_known = 0;
         }
     }
 }
@@ -3618,6 +3703,7 @@ U1 check_string_capacity (U1 *name, S8 len, U1 *line)
         linter_warnings++;
         printf ("linter error: string buffer overflow: '%s' needs %lli bytes (including NUL) but has capacity %lli!\n",
                 name, len + 1, vars[vi].capacity);
+        print_lint_location ();
         printf (" > %s\n", line);
         return (1);
     }
@@ -3902,6 +3988,8 @@ S2 condition_variable_truth (S2 nt, U1 tokens[][MAXSTRLEN + 1], const char *keyw
     return (-1);
 }
 
+void check_heap_leaks_at_return (U1 *line);
+
 // Handle structured control flow and label joins. Returns 1 if the line is a
 // pure control line and should not be analyzed further, 0 otherwise.
 U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
@@ -4006,6 +4094,31 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
             get_return_index (function_name_current) != -1)
         {
             flow_missing_return = 1;
+        }
+        /* strict mode: stack/frame integrity at function end */
+        if (strict_mode == 1 && flow_reachable == 1 && flow_stack_known == 1 &&
+            strcmp ((const char *) function_name_current, "main") != 0)
+        {
+            S2 ri_end = get_return_index (function_name_current);
+
+            if (ri_end == -1 && flow_stack_depth != 0)
+            {
+                printf ("linter error (strict): stack balance: function '%s' falls through to funcend with %lli leftover value(s) on stack!\n",
+                        function_name_current, flow_stack_depth);
+                print_lint_location ();
+                printf (" > %s\n", line);
+                linter_warnings++;
+            }
+            else if (ri_end != -1 && return_args[ri_end].args >= 0 &&
+                     flow_stack_depth != 0 && flow_missing_return == 0)
+            {
+                /* reachable end but no missing-return path flagged? unusual; still report imbalance */
+                printf ("linter error (strict): stack balance: function '%s' reaches funcend with stack depth %lli (expected 0 before return)!\n",
+                        function_name_current, flow_stack_depth);
+                print_lint_location ();
+                printf (" > %s\n", line);
+                linter_warnings++;
+            }
         }
         // report leaks of allocations made in main
         reset_flow_analysis ();
@@ -4697,6 +4810,110 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
 
     if (has_return == 1)
     {
+        if (strict_mode == 1)
+        {
+            S2 ri;
+            /* account for stack ops on the same line (e.g. "(val stpush) (return)") */
+            S8 return_stack_depth = flow_stack_depth;
+            U1 return_stack_known = flow_stack_known;
+            {
+                S2 rsi;
+                S2 rsk;
+
+                for (rsi = 0; rsi < nt; rsi++)
+                {
+                    if (strcmp ((const char *) tokens[rsi], "stpush") == 0 ||
+                        strcmp ((const char *) tokens[rsi], "stpushi") == 0 ||
+                        strcmp ((const char *) tokens[rsi], "stpushd") == 0 ||
+                        strcmp ((const char *) tokens[rsi], "stpushb") == 0)
+                    {
+                        S2 push_count = 0;
+                        U1 has_op = 0;
+
+                        for (rsk = 0; rsk < rsi; rsk++)
+                        {
+                            S2 prec = operator_precedence (tokens[rsk]);
+
+                            if (strcmp ((const char *) tokens[rsk], "(") == 0 ||
+                                strcmp ((const char *) tokens[rsk], ")") == 0)
+                            {
+                                continue;
+                            }
+                            if (prec > 0)
+                            {
+                                has_op = 1;
+                                break;
+                            }
+                            if (is_ident_start (tokens[rsk][0]) == 1 || is_number_token (tokens[rsk]) == 1)
+                            {
+                                push_count++;
+                            }
+                        }
+                        if (has_op == 1)
+                        {
+                            return_stack_known = 0;
+                        }
+                        else if (push_count > 0 && return_stack_known == 1)
+                        {
+                            return_stack_depth += push_count;
+                        }
+                    }
+                    else if (strcmp ((const char *) tokens[rsi], "stpop") == 0 ||
+                             strcmp ((const char *) tokens[rsi], "stpopi") == 0 ||
+                             strcmp ((const char *) tokens[rsi], "stpopd") == 0 ||
+                             strcmp ((const char *) tokens[rsi], "stpopb") == 0)
+                    {
+                        S2 pop_count = 0;
+                        for (rsk = 0; rsk < rsi; rsk++)
+                        {
+                            if (strcmp ((const char *) tokens[rsk], "(") == 0 ||
+                                strcmp ((const char *) tokens[rsk], ")") == 0)
+                            {
+                                continue;
+                            }
+                            if (is_ident_start (tokens[rsk][0]) == 1 &&
+                                token_is_keyword (tokens[rsk]) == 0)
+                            {
+                                pop_count++;
+                            }
+                        }
+                        if (pop_count > 0 && return_stack_known == 1)
+                        {
+                            return_stack_depth -= pop_count;
+                        }
+                    }
+                }
+            }
+
+            check_heap_leaks_at_return (line);
+
+            /* calling convention / stack balance: return must leave exactly
+             * the declared number of return values on the stack */
+            ri = get_return_index (function_name_current);
+            if (ri != -1 && return_stack_known == 1)
+            {
+                S8 expected = return_args[ri].args;
+
+                if (expected >= 0 && return_stack_depth != expected)
+                {
+                    printf ("linter error (strict): stack balance: function '%s' returns with stack depth %lli but declares %lli return value(s)!\n",
+                            function_name_current, return_stack_depth, expected);
+                    print_lint_location ();
+                    printf (" > %s\n", line);
+                    linter_warnings++;
+                }
+            }
+            else if (ri == -1 && return_stack_known == 1 && return_stack_depth != 0 &&
+                     strcmp ((const char *) function_name_current, "main") != 0)
+            {
+                /* no declared return values but stack not empty -> likely unchecked/leftover value */
+                printf ("linter error (strict): stack balance: function '%s' returns with %lli leftover value(s) on stack (unchecked return value?)!\n",
+                        function_name_current, return_stack_depth);
+                print_lint_location ();
+                printf (" > %s\n", line);
+                linter_warnings++;
+            }
+        }
         flow_reachable = 0;
         return (0);
     }
@@ -4760,11 +4977,42 @@ void check_heap_leaks (U1 *line)
             if (reported == 0)
             {
                 printf ("linter error: memory leak: allocated heap memory is not freed before exit!\n");
+                print_lint_location ();
                 printf (" > %s\n", line);
                 reported = 1;
             }
             printf ("linter error: leaked allocation in variable '%s' (%lli bytes)!\n",
                     vars[i].name, vars[i].heap_size_known == 1 ? vars[i].heap_size : -1);
+            linter_warnings++;
+        }
+    }
+}
+
+// In strict mode, report heap leaks on early returns / error paths too.
+// This catches resources that are only freed on the "happy path".
+void check_heap_leaks_at_return (U1 *line)
+{
+    S8 i ALIGN;
+    U1 reported = 0;
+
+    if (strcmp ((const char *) function_name_current, "main") != 0)
+    {
+        return;
+    }
+    for (i = 0; i <= vars_ind; i++)
+    {
+        if (vars[i].heap_state == HEAP_ALLOCATED && vars[i].heap_origin == ORIGIN_HEAP)
+        {
+            if (reported == 0)
+            {
+                printf ("linter error (strict): memory leak: allocated heap memory is not freed before return!\n");
+                print_lint_location ();
+                printf (" > %s\n", line);
+                reported = 1;
+            }
+            printf ("linter error (strict): leaked allocation in variable '%s' (%lli bytes) on return path!\n",
+                    vars[i].name, vars[i].heap_size_known == 1 ? vars[i].heap_size : -1);
+            print_lint_location ();
             linter_warnings++;
         }
     }
@@ -4876,6 +5124,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: string_copy overflows destination '%s': %lli bytes needed, capacity %lli!\n",
                     args[0], src_len + 1, cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         update_string_length (args[0], src_len);
@@ -4895,6 +5144,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: string_cat overflows destination '%s': %lli bytes needed, capacity %lli!\n",
                     args[0], dst_len + src_len + 1, cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         else if (src_len >= 0 && cap >= 0 && dst_len < 0 && src_len + 1 > cap)
@@ -4902,6 +5152,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: string_cat may overflow destination '%s' (capacity %lli)!\n",
                     args[0], cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         if (src_len >= 0 && dst_len >= 0)
@@ -4927,6 +5178,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: %s overflows destination '%s': %lli bytes needed, capacity %lli!\n",
                     callee, args[1], count + 1, cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         if (count >= 0)
@@ -4957,6 +5209,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: %s needs %lli bytes but destination '%s' has capacity %lli!\n",
                     callee, count, args[1], cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         if (count >= 0)
@@ -4997,6 +5250,7 @@ void check_string_call (U1 *callee, S2 nargs, U1 *args[], U1 *line)
             linter_warnings++;
             printf ("linter error: %s can write %lli bytes into '%s' (capacity %lli)!\n",
                     callee, count + 1, args[1], cap);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         update_string_length (args[1], -1);
@@ -5260,6 +5514,7 @@ S2 safety_check_line (U1 *line)
     U1 is_intr = 0;
     U1 is_pointer_instruction = 0;
 
+    flow_current_line = line;
     nt = tokenize_line (line, safety_tokens, MAXTOKENS);
     if (nt == 0)
     {
@@ -5296,6 +5551,51 @@ S2 safety_check_line (U1 *line)
         ip_capture_return (nt, safety_tokens, line);
     }
 
+    /* mark reads early so control-flow lines (if/while/...) don't hide them from liveness */
+    {
+        S2 rdi;
+        for (rdi = 0; rdi < nt; rdi++)
+        {
+            U1 *rname = safety_tokens[rdi];
+            U1 is_write_target = 0;
+            S2 si2;
+
+            if (rname[0] == '\0' || rname[0] == '"') continue;
+            if (! is_ident_start (rname[0])) continue;
+            if (token_is_keyword (rname) == 1) continue;
+            if (rdi > 0 && strcmp ((const char *) safety_tokens[rdi - 1], ":") == 0) continue;
+            if (rdi + 1 < nt && strcmp ((const char *) safety_tokens[rdi + 1], "[") == 0) continue;
+
+            if (rdi + 1 < nt &&
+                (strcmp ((const char *) safety_tokens[rdi + 1], "=") == 0 ||
+                 strcmp ((const char *) safety_tokens[rdi + 1], ":=") == 0))
+            {
+                is_write_target = 1;
+            }
+            if (is_write_target == 0)
+            {
+                for (si2 = 0; si2 < nt; si2++)
+                {
+                    if (strcmp ((const char *) safety_tokens[si2], "stpop") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopi") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopd") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopb") == 0)
+                    {
+                        if (rdi < si2)
+                        {
+                            is_write_target = 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (is_write_target == 0)
+            {
+                mark_var_read (rname);
+            }
+        }
+    }
+
     // structured control flow / path sensitive state
     flow_line_unreachable = 0;
     if (handle_flow_control (nt, safety_tokens, line) == 1)
@@ -5320,6 +5620,39 @@ S2 safety_check_line (U1 *line)
     if (flow_reachable == 0)
     {
         return (0);
+    }
+
+    /* dead-store liveness is only reliable within straight-line blocks */
+    {
+        S2 dsi;
+        for (dsi = 0; dsi < nt; dsi++)
+        {
+            if (strcmp ((const char *) safety_tokens[dsi], "if") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "if+") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "else") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "endif") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "for-loop") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "for") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "next") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "do") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "while") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "switch") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "switchend") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "break") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "jmp") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "jmpi") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "jsr") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "jsra") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "func") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "funcend") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "return") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], ":") == 0 ||
+                strcmp ((const char *) safety_tokens[dsi], "!") == 0)
+            {
+                clear_all_write_pending ();
+                break;
+            }
+        }
     }
 
     // do not carry deallocation state across function boundaries
@@ -5387,6 +5720,7 @@ S2 safety_check_line (U1 *line)
             {
                 linter_warnings++;
                 printf ("linter error: variable '%s' is declared more than once (last declaration wins)!\n", name);
+                print_lint_location ();
                 printf (" > %s\n", line);
             }
         }
@@ -5421,6 +5755,7 @@ S2 safety_check_line (U1 *line)
                 {
                     printf ("linter error: array '%s' has %i initializer values but size is %lli!\n",
                             (const char *) safety_tokens[4], vcount, decl_size);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5458,6 +5793,7 @@ S2 safety_check_line (U1 *line)
                         {
                             printf ("linter error: pointer '%s' is used before it was set by a 'pointer' instruction!\n", name);
                         }
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -5491,6 +5827,7 @@ S2 safety_check_line (U1 *line)
                 if (strcmp ((const char *) src, "(") == 0)
                 {
                     printf ("linter error: pointer instruction without source variable!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5499,6 +5836,7 @@ S2 safety_check_line (U1 *line)
                 if (vi == -1)
                 {
                     printf ("linter error: pointer source variable '%s' is not defined!\n", src);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5507,6 +5845,7 @@ S2 safety_check_line (U1 *line)
                 if (vj == -1)
                 {
                     printf ("linter error: pointer variable '%s' is not defined!\n", dest);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5514,6 +5853,7 @@ S2 safety_check_line (U1 *line)
                 if (dest[0] != 'P')
                 {
                     printf ("linter error: pointer variable '%s' must begin with an uppercase 'P'!\n", dest);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5521,6 +5861,7 @@ S2 safety_check_line (U1 *line)
                 if (vars[vj].type != QUADWORD)
                 {
                     printf ("linter error: pointer variable '%s' must be an int64 variable!\n", dest);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -5533,6 +5874,7 @@ S2 safety_check_line (U1 *line)
                     if (vars[vj].is_const == 0)
                     {
                         printf ("linter error: pointer variable '%s' must be a const-int64 variable in strict mode!\n", dest);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -5545,6 +5887,7 @@ S2 safety_check_line (U1 *line)
                         if (dot == NULL)
                         {
                             printf ("linter error: pointer name '%s' is not 'P%s'!\n", dest, src);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                             return (1);
                         }
@@ -5553,6 +5896,7 @@ S2 safety_check_line (U1 *line)
                         if (strcmp ((const char *) dest, (const char *) expected) != 0)
                         {
                             printf ("linter error: pointer name '%s' is not 'P%s'!\n", dest, src);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                             return (1);
                         }
@@ -5787,6 +6131,7 @@ S2 safety_check_line (U1 *line)
                 linter_warnings++;
                 printf ("linter error: stack underflow: stpop needs %i value(s) but only %lli are on the stack!\n",
                         target_count, flow_stack_depth);
+                print_lint_location ();
                 printf (" > %s\n", line);
                 flow_stack_known = 0;
             }
@@ -5855,6 +6200,7 @@ S2 safety_check_line (U1 *line)
                                 pop_type == QUADWORD ? "int64" :
                                 (pop_type == DOUBLEFLOAT ? "double" : "byte"),
                                 safety_tokens[k]);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                     }
 
@@ -6017,6 +6363,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: logical bug: assignment to constant variable '%s'!\n",
                                     (const char *) safety_tokens[i - 1]);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                         // (x x =) / (x x :=) is a no-op, usually a typo
@@ -6029,6 +6376,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: logical bug: self-assignment of variable '%s' (no-op)!\n",
                                     (const char *) safety_tokens[i - 1]);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                         mark_var_written (safety_tokens[i - 1]);
@@ -6082,6 +6430,7 @@ S2 safety_check_line (U1 *line)
             if (divisor_overflow == 1)
             {
                 printf ("linter error: integer overflow in constant expression!\n");
+                print_lint_location ();
                 printf (" > %s\n", line);
                 return (1);
             }
@@ -6096,6 +6445,7 @@ S2 safety_check_line (U1 *line)
                 {
                     printf ("linter error: division by zero!\n");
                 }
+                print_lint_location ();
                 printf (" > %s\n", line);
                 return (1);
             }
@@ -6131,6 +6481,7 @@ S2 safety_check_line (U1 *line)
             if (dov == 1)
             {
                 printf ("linter error: integer overflow in divisor expression!\n");
+                print_lint_location ();
                 printf (" > %s\n", line);
                 return (1);
             }
@@ -6140,6 +6491,7 @@ S2 safety_check_line (U1 *line)
                 warn_line_mark (linenum);
                 printf ("linter error: %s by a value which can be zero (range [%lli, %lli])!\n",
                         safety_tokens[i][0] == '%' ? "modulo" : "division", dr.lo, dr.hi);
+                print_lint_location ();
                 printf (" > %s\n", line);
             }
             else if (dr.known == 0 && divisor_pos >= 0 && divisor_pos < nt &&
@@ -6154,6 +6506,7 @@ S2 safety_check_line (U1 *line)
                     warn_line_mark (linenum);
                     printf ("linter error: %s by a value which may be zero!\n",
                             safety_tokens[i][0] == '%' ? "modulo" : "division");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                 }
             }
@@ -6170,6 +6523,7 @@ S2 safety_check_line (U1 *line)
                     linter_warnings++;
                     warn_line_mark (linenum);
                     printf ("linter error: INT64_MIN / -1 or %% -1 overflow possible!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                 }
             }
@@ -6209,6 +6563,7 @@ S2 safety_check_line (U1 *line)
                 warn_line_mark (linenum);
                 printf ("linter error: shift amount out of range [0, 63]: [%lli, %lli]!\n",
                         sr.lo, sr.hi);
+                print_lint_location ();
                 printf (" > %s\n", line);
             }
         }
@@ -6248,6 +6603,7 @@ S2 safety_check_line (U1 *line)
                 if (const_overflow == 1)
                 {
                     printf ("linter error: integer overflow in constant expression!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -6262,6 +6618,7 @@ S2 safety_check_line (U1 *line)
                     }
                     linter_warnings++;
                     printf ("linter error: integer overflow possible in assignment!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                 }
 
@@ -6283,6 +6640,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: value range [%lli, %lli] does not fit into type of '%s'!\n",
                                     rr.lo, rr.hi, safety_tokens[i - 1]);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                     }
@@ -6383,6 +6741,7 @@ S2 safety_check_line (U1 *line)
                 if (vars[vi].pointer_set == 0)
                 {
                     printf ("linter error: '%s' is used as array/pointer base, but it is not an array and no 'pointer' instruction was found!\n", base);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -6391,6 +6750,7 @@ S2 safety_check_line (U1 *line)
                     vars[vi].warned_null = 1;
                     linter_warnings++;
                     printf ("linter error: pointer '%s' is known to be null and is dereferenced!\n", base);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                 }
                 if (vars[vi].freed == 1 && vars[vi].warned_freed == 0)
@@ -6398,6 +6758,7 @@ S2 safety_check_line (U1 *line)
                     vars[vi].warned_freed = 1;
                     linter_warnings++;
                     printf ("linter error: pointer '%s' is used after it was freed!\n", base);
+                    print_lint_location ();
                     printf (" > %s\n", line);
                 }
                 vars[vi].is_pointer = 1;
@@ -6414,6 +6775,7 @@ S2 safety_check_line (U1 *line)
                 if (index_overflow == 1)
                 {
                     printf ("linter error: integer overflow in array index expression!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -6427,6 +6789,7 @@ S2 safety_check_line (U1 *line)
                     {
                         printf ("linter error: array index out of bounds: '%s[%lli]', array size is %lli byte (element size %lli)!\n",
                                 base, index_value, array_bytes, elem_size);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6453,6 +6816,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: array index out of bounds: '%s' index range [%lli, %lli], valid byte range [0, %lli]!\n",
                                     base, ir.lo, ir.hi, max_off);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                         else if (ir.hi > max_off ||
@@ -6461,6 +6825,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: array index may be out of bounds: '%s' index range [%lli, %lli], valid byte range [0, %lli]!\n",
                                     base, ir.lo, ir.hi, max_off);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                     }
@@ -6471,6 +6836,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: string index out of bounds: '%s' index range [%lli, %lli], capacity %lli!\n",
                                     base, ir.lo, ir.hi, vars[vi].capacity);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                         else if (ir.hi > vars[vi].capacity - 1 ||
@@ -6479,6 +6845,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: string index may be out of bounds: '%s' index range [%lli, %lli], capacity %lli!\n",
                                     base, ir.lo, ir.hi, vars[vi].capacity);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                     }
@@ -6494,6 +6861,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: heap access out of bounds: '%s' pointer offset range [%lli, %lli], allocation size %lli!\n",
                                     base, ir.lo + off, ir.hi + off, vars[vi].heap_size);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                         else if (ir.hi > max_off ||
@@ -6502,6 +6870,7 @@ S2 safety_check_line (U1 *line)
                             linter_warnings++;
                             printf ("linter error: heap access may be out of bounds: '%s' pointer offset range [%lli, %lli], allocation size %lli!\n",
                                     base, ir.lo + off, ir.hi + off, vars[vi].heap_size);
+                            print_lint_location ();
                             printf (" > %s\n", line);
                         }
                     }
@@ -6535,6 +6904,7 @@ S2 safety_check_line (U1 *line)
                     {
                         printf ("linter error: invalid range: minimum %g is greater than maximum %g!\n",
                                 range_dmin, range_dmax);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6542,6 +6912,7 @@ S2 safety_check_line (U1 *line)
                     {
                         printf ("linter error: value %g is outside compile-time range [%g, %g]!\n",
                                 range_dvalue, range_dmin, range_dmax);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6565,6 +6936,7 @@ S2 safety_check_line (U1 *line)
                 if (value_overflow == 1 || min_overflow == 1 || max_overflow == 1)
                 {
                     printf ("linter error: integer overflow in range check expression!\n");
+                    print_lint_location ();
                     printf (" > %s\n", line);
                     return (1);
                 }
@@ -6574,6 +6946,7 @@ S2 safety_check_line (U1 *line)
                     {
                         printf ("linter error: invalid range: minimum %lli is greater than maximum %lli!\n",
                                 range_min, range_max);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6581,6 +6954,7 @@ S2 safety_check_line (U1 *line)
                     {
                         printf ("linter error: value %lli is outside compile-time range [%lli, %lli]!\n",
                                 range_value, range_min, range_max);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                         return (1);
                     }
@@ -6618,12 +6992,50 @@ S2 safety_check_line (U1 *line)
         }
         warn_uninitialized (name, line);
 
+        /* dead-store liveness: mark variable as read (skip write targets) */
+        {
+            U1 is_write_target = 0;
+            S2 si2;
+
+            /* assignment target is immediately before '=' / ':=': (src dest =) */
+            if (i + 1 < nt &&
+                (strcmp ((const char *) safety_tokens[i + 1], "=") == 0 ||
+                 strcmp ((const char *) safety_tokens[i + 1], ":=") == 0))
+            {
+                is_write_target = 1;
+            }
+            /* stpop targets appear before the stpop token on the same line */
+            if (is_write_target == 0)
+            {
+                for (si2 = 0; si2 < nt; si2++)
+                {
+                    if (strcmp ((const char *) safety_tokens[si2], "stpop") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopi") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopd") == 0 ||
+                        strcmp ((const char *) safety_tokens[si2], "stpopb") == 0)
+                    {
+                        /* if this ident is before the stpop token, treat as write target */
+                        if (i < si2)
+                        {
+                            is_write_target = 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (is_write_target == 0)
+            {
+                mark_var_read (name);
+            }
+        }
+
         vi = find_var_index (name);
         if (vi >= 0 && vars[vi].freed == 1 && vars[vi].warned_freed == 0)
         {
             vars[vi].warned_freed = 1;
             linter_warnings++;
             printf ("linter error: pointer '%s' is used after it was freed!\n", name);
+            print_lint_location ();
             printf (" > %s\n", line);
         }
     }
@@ -6648,6 +7060,7 @@ S2 safety_check_line (U1 *line)
                         linter_warnings++;
                         printf ("linter error: double free: pointer '%s' was already freed!\n",
                                 safety_tokens[i - 2]);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                     }
                     else if (builtin == 1 && vars[vj].is_array == 1)
@@ -6655,6 +7068,7 @@ S2 safety_check_line (U1 *line)
                         linter_warnings++;
                         printf ("linter error: invalid free: '%s' is a static array/object, not heap memory!\n",
                                 safety_tokens[i - 2]);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                     }
                     else if (builtin == 1 && vars[vj].heap_origin == ORIGIN_OBJECT)
@@ -6662,6 +7076,7 @@ S2 safety_check_line (U1 *line)
                         linter_warnings++;
                         printf ("linter error: invalid free: pointer '%s' points to a static array/object!\n",
                                 safety_tokens[i - 2]);
+                        print_lint_location ();
                         printf (" > %s\n", line);
                     }
                     else if (builtin == 1 && vars[vj].heap_state == HEAP_NONE &&
@@ -6921,6 +7336,7 @@ S2 parse_line (U1 *line)
         if (function_inside == 1)
         {
             printf ("linter error: function '%s' is not closed by '(funcend)' before the next function starts!\n", function_name_current);
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -6942,6 +7358,7 @@ S2 parse_line (U1 *line)
             {
                 printf ("linter error: function '%s' has unclosed control blocks (if: %i, switch: %i, for: %i, do: %i)!\n",
                         function_name_current, if_inside, switch_inside, for_inside, do_inside);
+                print_lint_location ();
                 printf (" > %s\n", line);
                 function_inside = 0;
                 if_inside = 0;
@@ -6973,6 +7390,7 @@ S2 parse_line (U1 *line)
         else
         {
             printf ("linter error: '(funcend)' without an open function!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7003,6 +7421,7 @@ S2 parse_line (U1 *line)
         if (if_inside == 0)
         {
             printf ("linter error: '(else)' without an open 'if'!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7018,6 +7437,7 @@ S2 parse_line (U1 *line)
         else
         {
             printf ("linter error: '(endif)' without an open 'if'!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7039,6 +7459,7 @@ S2 parse_line (U1 *line)
         else
         {
             printf ("linter error: '(switchend)' without an open 'switch'!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7049,6 +7470,7 @@ S2 parse_line (U1 *line)
         if (switch_inside == 0)
         {
             printf ("linter error: '(break)' outside of a 'switch'!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7070,6 +7492,7 @@ S2 parse_line (U1 *line)
         else
         {
             printf ("linter error: '(next)' without an open 'for' loop!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7095,6 +7518,7 @@ S2 parse_line (U1 *line)
         else
         {
             printf ("linter error: 'while' without an open 'do' loop!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
             return (1);
         }
@@ -7376,6 +7800,7 @@ S2 parse_line (U1 *line)
             vars[vars_ind].heap_size_known = 0;
             vars[vars_ind].heap_size = -1;
             vars[vars_ind].heap_origin = 0;
+            vars[vars_ind].write_pending = 0;
 
             // capacity and initializer range/string length
             if (is_string == 1)
@@ -8710,6 +9135,7 @@ U1 handle_annotation_comment (U1 *line)
             linter_warnings++;
             warn_line_mark (linenum);
             printf ("linter error: logical bug: assertion is always false at this point!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         else if (truth != 1 && (rc == 2 || flow_assert_strict == 1))
@@ -8717,6 +9143,7 @@ U1 handle_annotation_comment (U1 *line)
             linter_warnings++;
             warn_line_mark (linenum);
             printf ("linter error: logical bug: assertion could not be proven (assert-strict)!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         return (1);
@@ -8730,6 +9157,7 @@ U1 handle_annotation_comment (U1 *line)
             linter_warnings++;
             warn_line_mark (linenum);
             printf ("linter error: logical bug: assumption can never hold at this point!\n");
+            print_lint_location ();
             printf (" > %s\n", line);
         }
         return (1);
@@ -10079,6 +10507,7 @@ int main (int ac, char *av[])
          cleanup ();
          exit (1);
     }
+    current_input_file = input_file;
 
     file_name_len = strlen_safe (input_file, MAXSTRLEN);
     if (file_name_len >= MAXSTRLEN - 14)
