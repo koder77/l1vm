@@ -2600,6 +2600,8 @@ void linter_solver_file (const char *fname)
     S2 nparts;
     S2 i;
 
+    printf ("Z3 bounded model check.\n");
+
     memset (&c, 0, sizeof (c));
     c.unroll = SV_MAX_UNROLL;
 
