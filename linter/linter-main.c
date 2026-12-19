@@ -22,6 +22,7 @@
 // line 1694: assign to normal variable code
 
 #include "../include/global.h"
+#include "linter-bmc.h"
 
 // Optional Z3 based bounded model checker. The build script defines HAVE_Z3
 // when the Z3 headers and library are available. Without Z3 the linter keeps
@@ -3665,6 +3666,7 @@ void note_allocation_call (U1 *name, S2 nt, U1 tokens[][MAXSTRLEN + 1])
         {
             printf ("linter error: allocation size '%s' can be zero or negative (%lli..%lli)!\n",
                     tokens[arg_pos], r.lo, r.hi);
+            print_lint_location ();
             linter_warnings++;
         }
         pending_alloc_elem_size = elem;
@@ -3672,6 +3674,7 @@ void note_allocation_call (U1 *name, S2 nt, U1 tokens[][MAXSTRLEN + 1])
         {
             printf ("linter error: allocation size overflow: %lli elements * %lli bytes!\n",
                     r.hi, elem);
+            print_lint_location ();
             linter_warnings++;
             pending_alloc_known = 0;
         }
@@ -3745,6 +3748,7 @@ S2 push_flow_frame (S2 kind)
     if (flow_frame_ind >= FLOW_STACK_MAX - 1)
     {
         printf ("linter error: control flow nesting too deep!\n");
+        print_lint_location ();
         return (1);
     }
     flow_frame_ind++;
@@ -3793,6 +3797,7 @@ S2 save_label_state (U1 *name)
         if (label_states_ind >= LABEL_STATE_MAX - 1)
         {
             printf ("linter error: too many jump labels!\n");
+            print_lint_location ();
             return (1);
         }
         label_states_ind++;
@@ -5694,6 +5699,7 @@ S2 safety_check_line (U1 *line)
             {
                 printf ("linter error: pointer '%s' set on line %lli, but no following ':check_pointer !' found!\n",
                         pointer_check_name, pointer_check_line);
+                print_lint_location ();
                 pointer_check_active = 0;
                 return (1);
             }
@@ -7383,6 +7389,7 @@ S2 parse_line (U1 *line)
                     printf ("linter error: logical bug: function '%s' can reach (funcend) without a return value!\n",
                             function_name_current);
                 }
+                print_lint_location ();
                 return (1);
             }
             function_return = 0;  // reset
@@ -8379,7 +8386,15 @@ S2 parse_line (U1 *line)
         {
             S2 stpop;
             S2 found_stpop = 0;
+            // The bounds-check toggles never return a value, so calls like
+            // "(:memory_bounds_off !)" inside (unsafe) regions need no stpop.
+            U1 no_result = (strcmp ((const char *) name, "memory_bounds_off") == 0 ||
+                            strcmp ((const char *) name, "memory_bounds_on") == 0);
 
+            if (no_result == 1)
+            {
+                found_stpop = 1;
+            }
             stpop = searchstr (line, (U1 *) "stpop)", 0, 0, TRUE);
             if (stpop > -1)
             {
@@ -8826,6 +8841,7 @@ S2 parse_line (U1 *line)
         if (pos >= return_pos)
         {
             printf ("parse-line: error: no return variables found!\n");
+            print_lint_location ();
             return (1);
         }
 
@@ -8869,7 +8885,9 @@ S2 parse_line (U1 *line)
             else
             {
                 printf ("parse-line: error: no return variables found!\n");
+                print_lint_location ();
             }
+            print_lint_location ();
             return (1);
         }
 
@@ -8877,6 +8895,7 @@ S2 parse_line (U1 *line)
         if (i >= stpush_pos)
         {
             printf ("parse-line: error: no return variables found!\n");
+            print_lint_location ();
             return (1);
         }
         while (do_parse_vars)
@@ -8923,6 +8942,7 @@ S2 parse_line (U1 *line)
                         if (vartype != return_args[return_args_i].arg_type[var_ind])
                         {
                             printf ("parse-line: error: return variable type mismatch!\n");
+                            print_lint_location ();
                             return (1);
                         }
                     }
@@ -8933,6 +8953,7 @@ S2 parse_line (U1 *line)
                 if (var_ind < -1)
                 {
                     printf ("parse-line: error: to many return variables!\n");
+                    print_lint_location ();
                     return (1);
                 }
                 n = 0;
@@ -8953,6 +8974,7 @@ S2 parse_line (U1 *line)
             if (function_index == -1)
             {
                 printf ("parse-line: error: no function args set!\n");
+                print_lint_location ();
                 return (1);
             }
 
@@ -8961,12 +8983,14 @@ S2 parse_line (U1 *line)
             {
                 // parse error
                 printf ("parse-line: error: no '(' in stpop!\n");
+                print_lint_location ();
                 return (1);
             }
 
             if (i >= func_stpop_pos)
             {
                 printf ("parse-line: error: '(' behind stpop!\n");
+                print_lint_location ();
                 return (1);
             }
             i++;
@@ -9013,6 +9037,7 @@ S2 parse_line (U1 *line)
                             if (vartype != function_args[function_index].arg_type[var_ind])
                             {
                                 printf ("parse-line: error: function arg variable type mismatch!\n");
+                                print_lint_location ();
                                 return (1);
                             }
 
@@ -9028,6 +9053,7 @@ S2 parse_line (U1 *line)
                         else
                         {
                             printf ("parse-line: error: to many function arg variables in stpop!\n");
+                            print_lint_location ();
                             return (1);
                         }
                         n = 0;
@@ -9891,9 +9917,10 @@ void ip_report_capture (char *capture, U1 *callee, U1 *caller, U1 nested)
                         printf ("linter error: interprocedural: in function '%s' called from '%s': %s\n",
                                 callee, caller_name, msg);
                     }
+                    print_lint_location ();
                     if (src != NULL)
                     {
-                        printf ("%s\n", src);
+                        printf (" > %s\n", src);
                     }
                     emitted++;
                 }
@@ -10471,6 +10498,7 @@ int main (int ac, char *av[])
     S2 func_stricton = 0;
     U1 do_lint = 1; // switch linting on and off
 
+    linter_bmc_config_reset ();
     strict_mode = 0;
     while (ai < ac)
     {
@@ -10484,8 +10512,127 @@ int main (int ac, char *av[])
         {
             printf("l1vm-linter %s\n", VM_VERSION_STR);
             printf ("l1vm-linter [-strict] <program>\n");
+            printf ("  -bmc, --bmc            named VCs + unwinding assertions\n");
+            printf ("  -k N, --unwind N       loop unwinding bound (1..64, default 8)\n");
+            printf ("  --depth N              call graph bound (1..16, default 4)\n");
+            printf ("  --timeout-ms N         per-check Z3 timeout (0 = none)\n");
+            printf ("  --unwinding-assertions[=fatal]\n");
+            printf ("                         report an exhausted bound (fatal = FAIL)\n");
+            printf ("  --trace                print counterexample traces\n");
+            printf ("  --sarif                write <program>.sarif\n");
+            printf ("  --unknown-exit=N       CI exit code for UNKNOWN VCs (0 = ignore)\n");
             cleanup ();
             exit (0);
+        }
+        if (strcmp (av[ai], "-bmc") == 0 || strcmp (av[ai], "--bmc") == 0)
+        {
+            linter_bmc_cfg.bmc = 1;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "--trace") == 0)
+        {
+            linter_bmc_cfg.trace = 1;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "--sarif") == 0)
+        {
+            linter_bmc_cfg.sarif = 1;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "--unwinding-assertions") == 0)
+        {
+            linter_bmc_cfg.bmc = 1;
+            linter_bmc_cfg.unwind_fatal = 1;
+            ai++;
+            continue;
+        }
+        if (strncmp (av[ai], "--unwinding-assertions=", 23) == 0)
+        {
+            linter_bmc_cfg.bmc = 1;
+            linter_bmc_cfg.unwind_fatal =
+                (U1) (strcmp (av[ai] + 23, "fatal") == 0 ? 1 : 0);
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "-k") == 0 || strcmp (av[ai], "--unwind") == 0)
+        {
+            long bmc_val;
+
+            if (ai + 1 >= ac)
+            {
+                printf ("ERROR: missing value for %s!\n", av[ai]);
+                cleanup ();
+                exit (1);
+            }
+            bmc_val = strtol (av[ai + 1], NULL, 10);
+            if (bmc_val < 1 || bmc_val > 64)
+            {
+                printf ("ERROR: unwinding bound must be in 1..64: '%s'!\n", av[ai + 1]);
+                cleanup ();
+                exit (1);
+            }
+            linter_bmc_cfg.unroll = (S2) bmc_val;
+            ai += 2;
+            continue;
+        }
+        if (strcmp (av[ai], "--depth") == 0)
+        {
+            long bmc_val;
+
+            if (ai + 1 >= ac)
+            {
+                printf ("ERROR: missing value for --depth!\n");
+                cleanup ();
+                exit (1);
+            }
+            bmc_val = strtol (av[ai + 1], NULL, 10);
+            if (bmc_val < 1 || bmc_val > 16)
+            {
+                printf ("ERROR: call graph bound must be in 1..16: '%s'!\n", av[ai + 1]);
+                cleanup ();
+                exit (1);
+            }
+            linter_bmc_cfg.depth = (S2) bmc_val;
+            ai += 2;
+            continue;
+        }
+        if (strcmp (av[ai], "--timeout-ms") == 0)
+        {
+            long bmc_val;
+
+            if (ai + 1 >= ac)
+            {
+                printf ("ERROR: missing value for --timeout-ms!\n");
+                cleanup ();
+                exit (1);
+            }
+            bmc_val = strtol (av[ai + 1], NULL, 10);
+            if (bmc_val < 0 || bmc_val > 2147483647L)
+            {
+                printf ("ERROR: timeout must be in 0..2147483647: '%s'!\n", av[ai + 1]);
+                cleanup ();
+                exit (1);
+            }
+            linter_bmc_cfg.timeout_ms = (S4) bmc_val;
+            ai += 2;
+            continue;
+        }
+        if (strncmp (av[ai], "--unknown-exit=", 15) == 0)
+        {
+            long bmc_val = strtol (av[ai] + 15, NULL, 10);
+
+            if (bmc_val < 0 || bmc_val > 127)
+            {
+                printf ("ERROR: unknown-exit must be in 0..127: '%s'!\n", av[ai] + 15);
+                cleanup ();
+                exit (1);
+            }
+            linter_bmc_cfg.unknown_exit = (S2) bmc_val;
+            ai++;
+            continue;
         }
         if (input_file == NULL)
         {
@@ -10695,7 +10842,20 @@ int main (int ac, char *av[])
 				}
 
 				files[file_index].linenum = 0;
-				strcpy ((char *) files[file_index].name, (const char *) rbuf);
+				{
+					U1 *fp = buf + pos + 5;  /* skip "FILE:" */
+					S2 fn = 0;
+
+					while (*fp == ' ' || *fp == '\t') fp++;
+					while (*fp != '\0' && *fp != '\n' && *fp != '\r' &&
+					       fn < MAXSTRLEN - 1)
+					{
+						files[file_index].name[fn++] = *fp++;
+					}
+					while (fn > 0 && (files[file_index].name[fn - 1] == ' ' ||
+					       files[file_index].name[fn - 1] == '\t')) fn--;
+					files[file_index].name[fn] = '\0';
+				}
 				file_inside = 1;
                 continue;
 			}
@@ -10720,16 +10880,9 @@ int main (int ac, char *av[])
                 {
                     ret = 1; // error
 
-                    if (file_inside == 0)
-                    {
-                        printf ("linter error: line: %lli\n", linenum);
-                    }
-                    else
-                    {
-						printf ("linter error file: %s: line: %lli\n", files[file_index].name, files[file_index].linenum);
-                    }
-
-					printf ("> %s\n", buf);
+                    printf ("linter error:\n");
+                    print_lint_location ();
+					printf (" > %s\n", buf);
                 }
             }
         }
@@ -10766,6 +10919,7 @@ int main (int ac, char *av[])
     if (found_exit == 0)
     {
         printf ("linter error: no exit call in program found!\n");
+        print_lint_location ();
         ret = 1; // error
     }
 
@@ -10773,12 +10927,14 @@ int main (int ac, char *av[])
     if (function_inside == 1)
     {
         printf ("linter error: function '%s' is not closed by '(funcend)' at end of file!\n", function_name_current);
+        print_lint_location ();
         ret = 1;
     }
     if (if_inside != 0 || switch_inside != 0 || for_inside != 0 || do_inside != 0)
     {
         printf ("linter error: unclosed control blocks at end of file (if: %i, switch: %i, for: %i, do: %i)!\n",
                 if_inside, switch_inside, for_inside, do_inside);
+        print_lint_location ();
         ret = 1;
     }
 
@@ -10788,6 +10944,21 @@ int main (int ac, char *av[])
     {
         printf ("l1vm-linter: %lli warning(s) treated as errors!\n", linter_warnings);
         ret = 1;
+    }
+
+    if (ret == 0 && linter_bmc_cfg.unknown_exit > 0 &&
+        linter_bmc_vc_unknown > 0)
+    {
+        ret = (S2) linter_bmc_cfg.unknown_exit;
+    }
+
+    /* The status file is created before the solver runs. Overwrite it with the
+     * final verdict so CI consumers see the verification result as well. */
+    flint_status = fopen ((const char *) flint_status_file, "w");
+    if (flint_status != NULL)
+    {
+        fputs (ret == 0 ? "linter OK!\n" : "linter fail\n", flint_status);
+        fclose (flint_status);
     }
 
     if (ret == 0) printf ("\033[0ml1vm-linter %s, no errors found!\n", VM_VERSION_STR );

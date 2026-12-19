@@ -29,7 +29,40 @@ If Z3 development files are available, the build enables the optional solver pas
 ## Usage
 
 ```bash
-l1vm-linter [-strict] <program.l1com>
+l1vm-linter [-strict] [-bmc [-k N] [--unwinding-assertions[=fatal]] [--trace] [--sarif] [--timeout-ms N] [--unknown-exit=N]] <program.l1com>
+```
+
+Every diagnostic prints the source filename and line number, followed by the
+offending source line:
+
+```
+linter error: solver: division by zero on every feasible path!
+file: 'program.l1com' line: 42
+ >     (ten divisor / result :=)
+```
+
+### Source attribution with `FILE:` markers
+
+Preprocessed L1VM programs embed include regions marked by `FILE: <name>` and
+`FILE END` lines. All reports (interval pass, solver pass, traces and SARIF)
+attribute locations to the file that actually contains the code:
+
+- Inside a `FILE: <name>` region a diagnostic reports `<name>` with a
+  per-file line number that restarts at 1 after every `FILE:` marker
+  (nested includes are tracked with a stack).
+- Outside any region — including the `main` function part — a diagnostic
+  reports the program filename with the global line number (lines inside
+  include regions are not counted).
+- The raw `FILE: ...` marker line is never printed; only the clean file name
+  appears in `file: '...' line: N` reports and SARIF `uri` fields.
+
+```
+FILE: intr-func.l1h
+...
+(linter error: solver: division by zero on every feasible path!
+file: 'intr-func.l1h' line: 8
+ >     (div_ten div_d / div_q :=))
+FILE END
 ```
 
 ### CLI flags
@@ -43,13 +76,48 @@ l1vm-linter [-strict] <program.l1com>
 - `-h`, `--help`  
   Show version and usage.
 
+- `-bmc`, `--bmc`  
+  Enable the CBMC-style bounded model checker: named verification conditions
+  (VCs), unwinding assertions and a VC summary.
+
+- `-k N`, `--unwind N`  
+  Loop unwinding bound (1..64, default 8).
+
+- `--depth N`  
+  Call graph bound (1..16, default 4; reserved for interprocedural BMC).
+
+- `--timeout-ms N`  
+  Z3 timeout per check in milliseconds. `0` disables the timeout.
+
+- `--unwinding-assertions[=fatal]`  
+  Report an exhausted unwinding bound. Without `=fatal` this is an `UNKNOWN`
+  VC; with `=fatal` it becomes a `FAIL` diagnostic.
+
+- `--trace`  
+  Print a counterexample trace for each `FAIL`/`UNKNOWN` VC.
+
+- `--sarif`  
+  Write `<program>.sarif` with all named VCs, statuses and source locations.
+
+- `--unknown-exit=N`  
+  Return exit code `N` (0..127) when at least one VC is `UNKNOWN` and no
+  failure was found. Default `0`.
+
 ### Exit / status file
 
 The linter writes a status file next to the input:
 
 - `<program>.l1lint`
 
-It contains `linter run` / `linter fail` / `linter OK` style status information for the run.
+It contains `linter OK!` on success or `linter fail` on failure. The file is
+written at the end of the run, after the solver pass, so CI consumers see the
+final verification verdict.
+
+Exit codes:
+
+- `0`: no errors (and no `UNKNOWN` VC unless `--unknown-exit=N` is set)
+- `1`: at least one linter error, or a fatal unwinding assertion
+- `N`: `--unknown-exit=N` was set and an `UNKNOWN` VC was found
 
 ## What the linter checks
 
@@ -198,8 +266,105 @@ When built with Z3, an additional path-sensitive solver pass can prove/find:
 - Dead `for` loops (condition false before first iteration)
 - Forced division/modulo by zero
 - Forced shift amounts outside `0..63`
+- Unwinding assertions at the last unrolled copy of a `for`/`do` loop
+- Contract violations in `(precondition)`/`(postcondition)` regions
+- Unaudited `(unsafe)` regions (audit obligations)
+- Shared-state and data-race hazards between threads
 
 The solver keeps exact 64-bit bitvector constraints (relations), so it can catch cases interval analysis cannot.
+
+### Contracts and unsafe regions
+
+Functions may guard their entry and exit with L1VM contract blocks:
+
+```
+(precondition)
+(((num~ int64-max~ ==) f~ :=) f~ if)
+    (error_str :print_s !) (zero~ one~ stpush) (return)
+(endif)
+(precondition-end)
+...
+(postcondition)
+...
+(postcondition-end)
+```
+
+By convention the `if` inside a contract block detects the violation and its
+then branch aborts via `(return)`. The solver turns provable outcomes into
+named VCs:
+
+- `func.contract.pre.<line>` / `func.contract.post.<line>`
+  - `FAIL`: the guard fires on every feasible path — the contract can never
+    be met (`precondition violated on every feasible path`)
+  - `PASS`: the guard can never fire — the contract holds on every feasible
+    path (e.g. a postcondition that recomputes `num + 1 - 1 == num` is
+    proven by the bitvector theory)
+
+`(unsafe)` ... `(unsafe-end)` regions disable the runtime memory bounds
+checks (`:memory_bounds_off !` / `:memory_bounds_on !`), so they are treated
+as trust boundaries and produce one audit VC each:
+
+- `func.unsafe.<line>` with status `UNKNOWN` and message
+  `unsafe region disables memory bounds checks (audit required)`
+- A `// unsafe-audit: <justification>` comment anywhere inside the region
+  upgrades the VC to `PASS` (audited)
+
+`UNKNOWN` VCs do not fail the default run; use `--unknown-exit=N` in CI to
+require an audit justification for every unsafe region.
+
+### Concurrency: threads and shared state
+
+The linter recognises the L1VM thread model:
+
+- a function is a *thread entry* when its label is loaded with
+  `(:func label loadl)` and the label is spawned with
+  `(label :thread !)`, `(label, vcpu :vcpu_RUN !)` or the old
+  `thread (label)` form;
+- names ending in `~` are the thread-local variables of `#var ~ func`;
+  every other name is *shared state*;
+- `:globallock !` / `:globalunlock !` bracket synchronized access.
+
+Two structural rules produce `FAIL` VCs (no Z3 query needed, but they run
+in the solver pass):
+
+- `func.race.<line>` — a shared variable written without lock by two or
+  more thread functions:
+  `data race hazard: shared variable 'x' is written by thread functions
+  'a', 'b' without synchronization` (one VC per racing function, at its
+  first unlocked write)
+- `func.race.<line>` in `main` — main writes a variable that thread
+  functions also write while threads may still run (after a spawn,
+  before the next `:join !` / `:vcpu_JOIN !`, and without the lock):
+  `shared variable 'x' is written in main while threads may still run
+  (data race hazard)`. Writes before the first spawn (initialisation) or
+  after a join are safe.
+
+Limitations (v1): only writes are tracked (read/write and write/read
+races are not), array element writes are skipped, and only the body of a
+thread entry function is analysed, not functions it calls. Lock-bracketed
+access is trusted (the lock is not modelled per variable). The real
+threading examples (`thread/pthread*.l1com`, `thread/hello-sched*.l1com`,
+`thread/webserver-thread-local*.l1com`) pass without findings.
+
+### Named verification conditions
+
+Each solver finding is a named VC, for example
+`main.unwinding.12#2` (function, kind, source line, unrolling index), with a
+status:
+
+- `PASS`: property proven under the path constraint
+- `FAIL`: a concrete counterexample exists
+- `UNKNOWN`: the bound was exhausted or Z3 returned `unknown`
+
+With `-bmc` a summary line is printed:
+
+```
+bmc: 3 named verification condition(s): 1 PASS, 1 FAIL, 1 UNKNOWN (k=8)
+```
+
+`--sarif` writes the same VCs to `<program>.sarif` (SARIF 2.1.0), including
+`locations`, `properties.status`, `properties.bound` and counterexample
+`codeFlows` when `--trace` is active.
 
 ## Linter directives / comments
 
@@ -221,4 +386,15 @@ Common directives:
 
 - `-strict` is recommended for CI / stronger safety checks.
 - Some checks are conservative by design (they may report “may be …” or become unknown when control-flow/calls lose precision).
-- The linter prints diagnostics with source context and (for most diagnostics) the current file/line location.
+- All diagnostics include the source filename and line number, followed by the source context.
+
+### Regression tests
+
+```bash
+CC=gcc bash make.sh
+bash run-solver-test.sh   # existing solver findings (must stay byte-identical)
+bash run-logic-test.sh    # logical bug findings
+bash run-bmc-test.sh      # named VCs, unwinding, trace, SARIF, exit codes,
+                          # FILE: marker source attribution, contract VCs,
+                          # unsafe region audits and thread data-race VCs
+```
