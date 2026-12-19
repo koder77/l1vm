@@ -84,7 +84,9 @@ FILE END
   Loop unwinding bound (1..64, default 8).
 
 - `--depth N`  
-  Call graph bound (1..16, default 4; reserved for interprocedural BMC).
+  Call graph bound (1..16, default 4). Limits how many call levels the
+  thread-race analysis follows below a thread entry: a thread context is
+  the entry plus its callees up to this depth.
 
 - `--timeout-ms N`  
   Z3 timeout per check in milliseconds. `0` disables the timeout.
@@ -94,7 +96,13 @@ FILE END
   VC; with `=fatal` it becomes a `FAIL` diagnostic.
 
 - `--trace`  
-  Print a counterexample trace for each `FAIL`/`UNKNOWN` VC.
+  Print a counterexample trace for each `FAIL` VC and for `UNKNOWN` VCs
+  that have a witness (e.g. an exhausted unwinding bound). Solver-proved
+  VCs (memory bounds, unwinding) list the concrete assignments of the
+  modelled variables that witness the finding; VCs found by the structural
+  pass (division by zero, shifts, dead branches, races, contracts) report
+  their location without model steps. `UNKNOWN` VCs without a witness stay
+  silent.
 
 - `--sarif`  
   Write `<program>.sarif` with all named VCs, statuses and source locations.
@@ -269,6 +277,9 @@ When built with Z3, an additional path-sensitive solver pass can prove/find:
 - Unwinding assertions at the last unrolled copy of a `for`/`do` loop
 - Contract violations in `(precondition)`/`(postcondition)` regions
 - Unaudited `(unsafe)` regions (audit obligations)
+- Memory bounds of `base [ idx ]` accesses: negative, out-of-range or
+  misaligned byte offsets (named `bounds.neg` / `bounds.range` /
+  `bounds.align` VCs, see below)
 - Shared-state and data-race hazards between threads
 
 The solver keeps exact 64-bit bitvector constraints (relations), so it can catch cases interval analysis cannot.
@@ -312,6 +323,46 @@ as trust boundaries and produce one audit VC each:
 `UNKNOWN` VCs do not fail the default run; use `--unknown-exit=N` in CI to
 require an audit justification for every unsafe region.
 
+### Memory bounds verification conditions
+
+The index inside a `base [ idx ]` access is a **byte offset**, not an element
+index — exactly the value the runtime `memory_bounds()` validates. The solver
+checks the same three properties the runtime does, one named VC per access
+and property:
+
+- `func.bounds.neg.<line>` — `byte offset of array 'X' may be negative`
+- `func.bounds.range.<line>` — `byte offset of array 'X' may exceed its N
+  bytes` (the last valid offset of an N-byte array is `N - element_size`)
+- `func.bounds.align.<line>` — `byte offset of array 'X' may not be aligned
+  to its N byte element`
+
+`FAIL` means the solver found a concrete offset violating the property; with
+`--trace` the counterexample prints the modelled assignments that witness
+it:
+
+```
+bmc: counterexample for bmc_bounds_range.bounds.range.40
+file: 'bmc-bounds.l1com' line: 40
+    #0 bmc_bounds_range.rg_a = 0 (bmc-bounds.l1com:40, unwind -1)
+    #1 bmc_bounds_range.rg_off = 80 (bmc-bounds.l1com:40, unwind -1)
+```
+
+Notes:
+
+- Only accesses with a *symbolic* index reach the solver. A raw literal
+  index is illegal L1VM syntax that the fast interval pass rejects first;
+  the solver's concrete check is defence in depth.
+- When the index cannot be tracked (unmodelled value, imprecise
+  environment) the VC is an honest `UNKNOWN` named `func.bounds.<line>`
+  (`bounds of the 'X' access cannot be proven`) — never a false PASS.
+- Array *declarations* no longer reduce solver precision; reading or
+  writing array *elements* still does (element values are unmodelled), so
+  typically only the first access of a function reaches the query path.
+- `(unsafe)` regions skip bounds VCs — they are covered by the region's
+  audit VC instead.
+- Because the index is a byte offset, an `idx * element_size` overflow
+  check would be meaningless; the alignment check replaces it.
+
 ### Concurrency: threads and shared state
 
 The linter recognises the L1VM thread model:
@@ -324,24 +375,37 @@ The linter recognises the L1VM thread model:
   every other name is *shared state*;
 - `:globallock !` / `:globalunlock !` bracket synchronized access.
 
-Two structural rules produce `FAIL` VCs (no Z3 query needed, but they run
-in the solver pass):
+Accesses are grouped by *thread context*: a thread entry plus the functions
+it calls (both call syntaxes, followed transitively up to the `--depth`
+call graph bound) form one sequential context; only accesses of different
+contexts can race. Accesses inside the same context are sequential by
+definition and never flagged. Three structural rules produce `FAIL` VCs
+(no Z3 query needed, but they run in the solver pass):
 
-- `func.race.<line>` — a shared variable written without lock by two or
-  more thread functions:
+- `func.race.<line>` — write/write hazard: a shared variable written
+  without lock from the contexts of two or more thread entries:
   `data race hazard: shared variable 'x' is written by thread functions
-  'a', 'b' without synchronization` (one VC per racing function, at its
+  'a', 'b' without synchronization` (one VC per racing context, at its
   first unlocked write)
+- `func.race.<line>` — read/write hazard: a shared variable written
+  without lock in one context and read without lock in another:
+  `data race hazard: shared variable 'x' is written by 'a' and read by
+  'b' without synchronization`
 - `func.race.<line>` in `main` — main writes a variable that thread
-  functions also write while threads may still run (after a spawn,
+  contexts also write while threads may still run (after a spawn,
   before the next `:join !` / `:vcpu_JOIN !`, and without the lock):
   `shared variable 'x' is written in main while threads may still run
   (data race hazard)`. Writes before the first spawn (initialisation) or
   after a join are safe.
 
-Limitations (v1): only writes are tracked (read/write and write/read
-races are not), array element writes are skipped, and only the body of a
-thread entry function is analysed, not functions it calls. Lock-bracketed
+The `--depth` bound matters for nested hazards: a write inside a callee
+reached from two thread entries only races when the callee is within the
+depth bound of both entries (`--depth 1` analyses thread bodies only, so
+deeper races stay silent).
+
+Limitations: array element accesses (lines with `[`) are skipped for reads
+and writes, main reads while threads run are not flagged (legitimate
+polling), and the call graph follows direct calls only. Lock-bracketed
 access is trusted (the lock is not modelled per variable). The real
 threading examples (`thread/pthread*.l1com`, `thread/hello-sched*.l1com`,
 `thread/webserver-thread-local*.l1com`) pass without findings.
@@ -364,7 +428,8 @@ bmc: 3 named verification condition(s): 1 PASS, 1 FAIL, 1 UNKNOWN (k=8)
 
 `--sarif` writes the same VCs to `<program>.sarif` (SARIF 2.1.0), including
 `locations`, `properties.status`, `properties.bound` and counterexample
-`codeFlows` when `--trace` is active.
+`codeFlows` when `--trace` is active; the `codeFlows` entries carry the
+same concrete assignments the `--trace` output prints.
 
 ## Linter directives / comments
 
@@ -387,6 +452,11 @@ Common directives:
 - `-strict` is recommended for CI / stronger safety checks.
 - Some checks are conservative by design (they may report “may be …” or become unknown when control-flow/calls lose precision).
 - All diagnostics include the source filename and line number, followed by the source context.
+- Solver internals: this Z3 build (non-RC context) frees models and solvers
+  whose reference count drops while internal solver caches still point at
+  them, so manual `Z3_model_dec_ref`/`Z3_solver_dec_ref` calls cause
+  use-after-free. The `--trace` path therefore runs every query on a fresh
+  solver and never releases Z3 objects by hand; keep it that way.
 
 ### Regression tests
 
@@ -394,7 +464,9 @@ Common directives:
 CC=gcc bash make.sh
 bash run-solver-test.sh   # existing solver findings (must stay byte-identical)
 bash run-logic-test.sh    # logical bug findings
-bash run-bmc-test.sh      # named VCs, unwinding, trace, SARIF, exit codes,
+bash run-bmc-test.sh      # named VCs, unwinding, SARIF, exit codes,
                           # FILE: marker source attribution, contract VCs,
-                          # unsafe region audits and thread data-race VCs
+                          # unsafe region audits, memory bounds VCs
+                          # (neg/range/align), --trace witnesses, and thread
+                          # data-race VCs incl. callee races and --depth
 ```
