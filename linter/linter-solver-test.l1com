@@ -1,0 +1,76 @@
+// Regression fixture for the optional Z3 solver pass.
+// The run-solver-test.sh script expects exactly four solver diagnostics:
+//   assertion is always false at this point
+//   condition is always true, the else branch is dead code
+//   division by zero on every feasible path
+//   shift amount is outside [0, 63] on every feasible path
+//
+// A lint suppression region keeps the interval pass quiet for the findings
+// below. The solver pass deliberately ignores lint suppression, so these
+// remain solver-only findings. The division and shift findings live in
+// separate functions because both mark their path imprecise.
+(main func)
+    (set const-int64 1 zero 0)
+    (set const-int64 1 seven 7)
+    (set int64 1 x 1)
+    (set int64 1 y 2)
+    (set int64 1 dead_else 0)
+    (set int64 1 rel_y 6)
+    (set int64 1 rel_ok 0)
+    (set int64 1 jump_x 7)
+    (set int64 1 jump_ok 0)
+    (set int64 1 alias_x 7)
+    (set int64 1 alias_ok 0)
+
+// lint-off
+
+    // EXPECT: solver: assertion is always false at this point
+    // (assert (x y >))
+
+    // EXPECT: solver: condition is always true, the else branch is dead code
+    ((x x ==) if)
+        (set int64 1 dead_else 1)
+    (endif)
+
+// lint-on
+
+    // An unknown call makes the solver's state imprecise. The comparisons
+    // below are safe but must not produce a solver diagnostic.
+    (:unknown_callee !)
+
+    ((rel_y 6 ==) if)
+        (set int64 1 rel_ok 1)
+    (endif)
+
+    ((jump_x seven ==) if)
+        (set int64 1 jump_ok 1)
+    (endif)
+
+    ((alias_x seven ==) if)
+        (set int64 1 alias_ok 1)
+    (endif)
+
+    (255 zero 0 0 intr0)
+(funcend)
+
+(divzero_func func)
+    (set int64 1 div_d 0)
+    (set const-int64 1 div_ten 10)
+    (set int64 1 div_q 0)
+
+// lint-off
+    // EXPECT: solver: division by zero on every feasible path
+    (div_ten div_d / div_q :=)
+// lint-on
+(funcend)
+
+(shift_func func)
+    (set int64 1 sh_n 64)
+    (set const-int64 1 sh_one 1)
+    (set int64 1 sh_r 0)
+
+// lint-off
+    // EXPECT: solver: shift amount is outside [0, 63] on every feasible path
+    (sh_one sh_n <| sh_r :=)
+// lint-on
+(funcend)

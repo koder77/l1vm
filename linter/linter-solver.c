@@ -148,6 +148,9 @@ struct sv_var
     U1 type;
     U1 is_const;
     U1 modeled;
+    U1 is_array;               /* declared with count > 1 or string type */
+    S8 arr_count;              /* number of elements */
+    U1 elem_size;              /* bytes per element, 0 for scalars */
 };
 
 struct sv_node;
@@ -699,6 +702,9 @@ static S2 sv_add_var (struct sv_part *p, U1 *name, U1 type, U1 is_const)
     p->vars[p->nvars].type = type;
     p->vars[p->nvars].is_const = is_const;
     p->vars[p->nvars].modeled = (U1) (type == QUADWORD);
+    p->vars[p->nvars].is_array = 0;
+    p->vars[p->nvars].arr_count = 0;
+    p->vars[p->nvars].elem_size = 0;
     return (p->nvars++);
 }
 
@@ -1376,7 +1382,8 @@ static void vc_publish (struct lv_vc *vc)
     }
 
     if (linter_bmc_cfg.trace == 1 &&
-        (vc->status == LV_VC_FAIL || vc->status == LV_VC_UNKNOWN))
+        (vc->status == LV_VC_FAIL ||
+         (vc->status == LV_VC_UNKNOWN && vc->nsteps > 0)))
     {
         printf ("bmc: counterexample for %s\n", vc->name);
         printf ("file: '%s' line: %d\n",
@@ -1459,6 +1466,7 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
 {
     S2 k;
     const char *num;
+    U1 numbuf[32];
 
     if (m == NULL || c->vc_part == NULL || c->vc_env == NULL)
     {
@@ -1477,6 +1485,21 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
             continue;
         }
         num = Z3_get_numeral_string (c->z3, val);
+        if (num != NULL)
+        {
+            /* Every modelled L1VM scalar is a signed 64-bit word, so
+             * render bit patterns with the top bit set as negative
+             * numbers instead of huge unsigned decimals. */
+            unsigned long long u = strtoull (num, NULL, 10);
+
+            if ((u >> 63) != 0ULL)
+            {
+                snprintf ((char *) numbuf, sizeof (numbuf), "%lld",
+                          (long long) (u - (1ULL << 63)) -
+                          9223372036854775807LL - 1);
+                num = (const char *) numbuf;
+            }
+        }
         snprintf ((char *) steps[*nsteps].text, LV_VC_TRACE_TEXT,
                   "#%d %.32s.%.32s = %.48s (%.56s:%lld, unwind %d)", *nsteps,
                   c->cur_func, c->vc_part->vars[k].name,
@@ -1487,8 +1510,12 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
     }
 }
 
-/* Check "prop must hold under pc". SAT means a counterexample exists. */
-static void vc_check (struct sv_ctx *c, U1 kind, const char *short_name,
+/* Check "prop must hold under pc". SAT means a counterexample exists.
+ * p/e describe the part and environment the query belongs to; they are
+ * published to c->vc_part/c->vc_env so trace capture can read the
+ * modelled variables, and restored afterwards. */
+static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
+                      U1 kind, const char *short_name,
                       S2 line, Z3_ast pc, Z3_ast prop, const char *msg)
 {
     struct lv_trace_step steps[LV_VC_TRACE_MAX];
@@ -1497,6 +1524,11 @@ static void vc_check (struct sv_ctx *c, U1 kind, const char *short_name,
     S2 nsteps = 0;
     S2 sat;
     U1 status;
+    struct sv_part *saved_part = c->vc_part;
+    struct sv_env *saved_env = c->vc_env;
+
+    c->vc_part = p;
+    c->vc_env = e;
 
     if (linter_bmc_cfg.trace == 1)
     {
@@ -1509,22 +1541,30 @@ static void vc_check (struct sv_ctx *c, U1 kind, const char *short_name,
         }
         else
         {
+            Z3_solver ts;
+
             c->queries++;
-            /* Use a fresh solver state instead of push/pop: several Z3 builds
-             * crash on pop after Z3_solver_get_model. Nothing else asserts to
-             * c->solver, so a reset is safe here. */
-            Z3_solver_reset (c->z3, c->solver);
+            /* Trace queries run on a dedicated solver per query, and no
+             * object is released by hand: this Z3 build (non-RC context)
+             * frees models and solvers whose reference count drops to
+             * zero even while internal solver caches still point at them,
+             * so Z3_model_dec_ref/Z3_solver_dec_ref here caused use-after-
+             * free (segfault on the next assert, "corrupted double-linked
+             * list" on the next mk_solver). Everything stays owned by the
+             * context until Z3_del_context; trace mode is opt-in and the
+             * query budget bounds the retained objects. A fresh solver per
+             * query also keeps c->solver untouched for the proof path. */
+            ts = Z3_mk_solver (c->z3);
             if (pc != NULL)
             {
-                Z3_solver_assert (c->z3, c->solver, pc);
+                Z3_solver_assert (c->z3, ts, pc);
             }
-            Z3_solver_assert (c->z3, c->solver, Z3_mk_not (c->z3, prop));
-            r = Z3_solver_check (c->z3, c->solver);
+            Z3_solver_assert (c->z3, ts, Z3_mk_not (c->z3, prop));
+            r = Z3_solver_check (c->z3, ts);
             if (r == Z3_L_TRUE)
             {
-                model = Z3_solver_get_model (c->z3, c->solver);
+                model = Z3_solver_get_model (c->z3, ts);
                 vc_trace_capture (c, model, steps, &nsteps);
-                Z3_model_dec_ref (c->z3, model);
                 sat = 1;
             }
             else if (r == Z3_L_FALSE)
@@ -1535,7 +1575,6 @@ static void vc_check (struct sv_ctx *c, U1 kind, const char *short_name,
             {
                 sat = -1;
             }
-            Z3_solver_reset (c->z3, c->solver);
         }
     }
     else
@@ -1571,6 +1610,9 @@ static void vc_check (struct sv_ctx *c, U1 kind, const char *short_name,
     name[LV_VC_NAME_MAX - 1] = 0;
     vc_add (c, kind, (const char *) name, line, c->cur_unroll,
             status, msg, nsteps > 0 ? steps : NULL, nsteps);
+
+    c->vc_part = saved_part;
+    c->vc_env = saved_env;
 }
 
 /* Legacy diagnostic path, now recorded as a named FAIL verification
@@ -1870,6 +1912,183 @@ static S2 sv_decl_header (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *type_out)
     return (ti);
 }
 
+/* Memory-bounds VCs for "base [ idx ]" array accesses. The runtime
+ * memory_bounds check validates the byte offset idx * elem_size against
+ * the region end and the element alignment; for typed arrays the
+ * alignment holds by construction (the offset is a multiple of the
+ * element size), so only the offset side is modelable here. The base
+ * address is assigned by the assembler and invisible to the linter, so
+ * a start + offset overflow is not checked. Accesses inside (unsafe)
+ * regions are the program's explicit opt-out and are skipped. */
+static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
+                             struct sv_env *e, S2 line_idx, S2 nt,
+                             U1 toks[][MAXSTRLEN + 1])
+{
+    U1 *line = p->lines[line_idx];
+    S2 i;
+    S2 open = -1;
+    S2 close = -1;
+    S2 vi;
+
+    if (p->region_tags != NULL && p->region_tags[line_idx] == SV_REGION_UNSAFE)
+    {
+        return;
+    }
+    /* String literals can contain brackets; keep clear of them. */
+    for (i = 0; line[i] != '\0'; i++)
+    {
+        if (line[i] == '"')
+        {
+            return;
+        }
+    }
+    for (i = 1; i + 1 < nt; i++)
+    {
+        S2 depth;
+        S2 j;
+
+        if (sv_is (toks[i], "[") != 1 ||
+            is_ident_start (toks[i - 1][0]) != 1)
+        {
+            continue;
+        }
+        depth = 0;
+        for (j = i; j < nt; j++)
+        {
+            if (sv_is (toks[j], "[") == 1)
+            {
+                depth++;
+            }
+            else if (sv_is (toks[j], "]") == 1)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    open = i;
+                    close = j;
+                    break;
+                }
+            }
+        }
+        if (open >= 0)
+        {
+            break;
+        }
+    }
+    if (open < 0 || close < open + 2)
+    {
+        return;
+    }
+    vi = sv_find_var (p, toks[open - 1]);
+    if (vi < 0 || p->vars[vi].is_array == 0)
+    {
+        return;
+    }
+
+    /* Concrete single-number index: checked statically without a solver
+     * query. A safe concrete access stays silent to keep reports small. */
+    if (close - 1 == open + 1 && is_number_token (toks[open + 1]) == 1)
+    {
+        char *endptr = NULL;
+        S8 idx = strtoll ((const char *) toks[open + 1], &endptr, 10);
+        S8 array_bytes ALIGN =
+            p->vars[vi].arr_count * (S8) p->vars[vi].elem_size;
+        U1 msg[192];
+
+        if (endptr == NULL || *endptr != '\0')
+        {
+            return;
+        }
+        if (idx < 0)
+        {
+            snprintf ((char *) msg, sizeof (msg),
+                      "array index %lld of '%.100s' is negative",
+                      (long long) idx, (const char *) toks[open - 1]);
+            sv_report (c, LV_VC_BOUNDS, "bounds.neg", (const char *) msg);
+        }
+        else if (idx > array_bytes - (S8) p->vars[vi].elem_size)
+        {
+            snprintf ((char *) msg, sizeof (msg),
+                      "array index %lld of '%.100s' exceeds its %lld bytes",
+                      (long long) idx, (const char *) toks[open - 1],
+                      (long long) array_bytes);
+            sv_report (c, LV_VC_BOUNDS, "bounds.range", (const char *) msg);
+        }
+        else if (p->vars[vi].elem_size > 1 &&
+                 (idx & ((S8) p->vars[vi].elem_size - 1)) != 0)
+        {
+            snprintf ((char *) msg, sizeof (msg),
+                      "array index %lld of '%.100s' is not aligned to its "
+                      "%u byte element",
+                      (long long) idx, (const char *) toks[open - 1],
+                      (unsigned int) p->vars[vi].elem_size);
+            sv_report (c, LV_VC_BOUNDS, "bounds.align", (const char *) msg);
+        }
+        return;
+    }
+
+    /* Symbolic index. The index of a "base [ idx ]" access is a byte
+     * offset, exactly what the runtime memory_bounds() validates, so the
+     * queries mirror its three checks: the offset is non-negative, it lies
+     * within the array's byte range, and it is aligned to the element size. */
+    {
+        struct sv_val v = sv_eval (c, p, e, nt, toks, open + 1, close - 1);
+        U1 name[LV_VC_NAME_MAX];
+        U1 msg[192];
+        S8 array_bytes ALIGN =
+            p->vars[vi].arr_count * (S8) p->vars[vi].elem_size;
+
+        if (v.ok == 0 || v.is_bool != 0 || e->precise == 0)
+        {
+            /* Unmodeled or unprovable index: an honest UNKNOWN, no query. */
+            snprintf ((char *) msg, sizeof (msg),
+                      "bounds of the '%.100s' access cannot be proven",
+                      (const char *) toks[open - 1]);
+            snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.bounds.%lld",
+                      c->cur_func, (long long) c->cur_line);
+            name[LV_VC_NAME_MAX - 1] = 0;
+            vc_add (c, LV_VC_BOUNDS, (const char *) name,
+                    (S2) c->cur_line, c->cur_unroll, LV_VC_UNKNOWN,
+                    (const char *) msg, NULL, 0);
+            return;
+        }
+
+        snprintf ((char *) msg, sizeof (msg),
+                  "byte offset of array '%.100s' may be negative",
+                  (const char *) toks[open - 1]);
+        vc_check (c, p, e, LV_VC_BOUNDS, "bounds.neg", (S2) c->cur_line,
+                  e->pc, Z3_mk_bvsge (c->z3, v.ast, sv_num (c, 0)),
+                  (const char *) msg);
+
+        snprintf ((char *) msg, sizeof (msg),
+                  "byte offset of array '%.100s' may exceed its %lld bytes",
+                  (const char *) toks[open - 1],
+                  (long long) array_bytes);
+        vc_check (c, p, e, LV_VC_BOUNDS, "bounds.range", (S2) c->cur_line,
+                  e->pc,
+                  Z3_mk_bvsle (c->z3, v.ast,
+                               sv_num (c, array_bytes -
+                                        (S8) p->vars[vi].elem_size)),
+                  (const char *) msg);
+
+        if (p->vars[vi].elem_size > 1)
+        {
+            snprintf ((char *) msg, sizeof (msg),
+                      "byte offset of array '%.100s' may not be aligned to "
+                      "its %u byte element",
+                      (const char *) toks[open - 1],
+                      (unsigned int) p->vars[vi].elem_size);
+            vc_check (c, p, e, LV_VC_BOUNDS, "bounds.align",
+                      (S2) c->cur_line, e->pc,
+                      Z3_mk_eq (c->z3,
+                          Z3_mk_bvand (c->z3, v.ast,
+                              sv_num (c, (S8) p->vars[vi].elem_size - 1)),
+                          sv_num (c, 0)),
+                      (const char *) msg);
+        }
+    }
+}
+
 static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
                            struct sv_env *e, S2 line_idx)
 {
@@ -1883,6 +2102,10 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         return;
     }
     sv_set_line (c, p, line_idx);
+
+    /* memory-bounds verification conditions for "base [ idx ]" accesses,
+     * checked with the pre-statement precision of the environment */
+    sv_bounds_check (c, p, e, line_idx, nt, sv_tokens);
 
     /* declaration */
     if (nt > 3 && sv_is (sv_tokens[1], "set") == 1)
@@ -1921,8 +2144,11 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         }
         if (size > 1 || strstr ((const char *) type, "string") != NULL)
         {
+            /* An array declaration reserves storage but does not change any
+             * modelled scalar, so the environment stays precise. The array
+             * variable itself is not modelled; reads of it (or of its
+             * elements) yield unknown values downstream. */
             p->vars[vi].modeled = 0;
-            e->precise = 0;
             return;
         }
         if (name_idx + 1 <= nt - 2)
@@ -2597,13 +2823,10 @@ static void sv_unwind_check (struct sv_ctx *c, struct sv_part *p,
     {
         sv_set_line (c, p, n->cond_line);
     }
-    c->vc_part = p;
-    c->vc_env = be;
     snprintf ((char *) name, sizeof (name), "unwinding");
-    vc_check (c, LV_VC_UNWIND, (const char *) name, (S2) c->cur_line,
-              be->pc, sv_not (c, cond), "loop unwinding bound exceeded");
-    c->vc_part = NULL;
-    c->vc_env = NULL;
+    vc_check (c, p, be, LV_VC_UNWIND, (const char *) name,
+              (S2) c->cur_line, be->pc, sv_not (c, cond),
+              "loop unwinding bound exceeded");
     c->cur_line = saved_line;
     c->cur_text = saved_text;
     c->cur_file_index = saved_file;
@@ -3350,6 +3573,13 @@ static void sv_scan_decls (struct sv_part *p)
                         strstr ((const char *) type, "string") != NULL))
                     {
                         p->vars[vi].modeled = 0;
+                        p->vars[vi].is_array = 1;
+                        p->vars[vi].arr_count = (size < 1) ? 1 : size;
+                        p->vars[vi].elem_size =
+                            (U1) (vartype == BYTE ? 1 :
+                                  vartype == WORD ? 2 :
+                                  vartype == DOUBLEWORD ? 4 :
+                                  vartype == STRING ? 1 : 8);
                     }
                 }
             }
@@ -3483,19 +3713,23 @@ static void sv_unsafe_audit (struct sv_ctx *c, struct sv_part *p)
  *   - ":globallock !"/":globalunlock !" (old form "globallock (x)") bracket
  *     synchronized access to shared state.
  *
- * Two rules produce FAIL verification conditions:
- *   R1  a shared variable written without lock by at least two thread
- *       functions (write/write data race between threads);
- *   R2  main writing a variable that thread functions also write while
+ * Hazards are grouped by thread entry: the entry plus the functions it
+ * calls (both call syntaxes, bounded by --depth call levels) form one
+ * sequential context; only accesses of different contexts can race.
+ * Three rules produce FAIL verification conditions:
+ *   R1  a shared variable written without lock from the contexts of two
+ *       or more thread entries (write/write data race);
+ *   R3  a shared variable written without lock in one entry's context and
+ *       read without lock in another entry's context (read/write hazard);
+ *   R2  main writing a variable that thread contexts also write while
  *       threads may still run (after a spawn, before the next join).
  *
- * Known v1 limitations: reads are not tracked (write/write only), array
- * element writes are skipped, and only the body of a thread entry function
- * is analysed, not functions it calls. */
+ * Known limitations: array element accesses (lines with "[") are skipped
+ * for both reads and writes, main reads while threads run are not flagged
+ * (legitimate polling), and the call graph uses direct calls only. */
 
 #define SV_RACE_PARTS  256
 #define SV_RACE_LABS   256
-#define SV_RACE_WRITES 256
 
 struct sv_lab_ref
 {
@@ -3503,15 +3737,23 @@ struct sv_lab_ref
     U1 label[MAXSTRLEN + 1];     /* the label variable loaded with it */
 };
 
-struct sv_shared_write
+struct sv_shared_access
 {
     U1 var[MAXSTRLEN + 1];
     S2 part;
     S2 li;
     U1 locked;                /* inside a globallock/globalunlock region */
+    U1 is_write;              /* 1 = assignment target, 0 = read */
 };
 
-static U1 sv_race_is_thread_part[SV_RACE_PARTS];
+/* Parts inside a thread context: a thread entry or a direct callee of one,
+ * reached within the --depth call graph bound. */
+#define SV_RACE_ENTRIES  64
+#define SV_RACE_CALLEES  16
+#define SV_RACE_ACCESSES 768
+#define SV_RACE_READS    32
+
+static U1 sv_race_in_thread_ctx[SV_RACE_PARTS];
 
 /* Spawn forms: "(label :thread !)", "(label, vcpu :vcpu_RUN !)" and the
  * old syntax "thread (label)". */
@@ -3643,20 +3885,176 @@ static U1 sv_shared_target (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *target)
     return (0);
 }
 
+/* Reads of shared variables in one executable line. Mirrors the conservatism
+ * of sv_shared_target: array element lines and declarations are skipped, and
+ * call targets, assignment destinations, keywords, numbers, "#" directives
+ * and "~"-suffixed thread-local names are not reads of shared state. */
+static S2 sv_shared_reads (S2 nt, U1 toks[][MAXSTRLEN + 1],
+                           U1 out[][MAXSTRLEN + 1], S2 max)
+{
+    S2 i;
+    S2 n = 0;
+
+    if (nt < 2)
+    {
+        return (0);
+    }
+    if (sv_is (toks[0], "(") == 1 && sv_is (toks[1], "set") == 1)
+    {
+        return (0);           /* declaration: initialisation, not a race */
+    }
+    for (i = 0; i < nt; i++)
+    {
+        if (sv_is (toks[i], "[") == 1 || sv_is (toks[i], "]") == 1)
+        {
+            return (0);       /* element access: target not derivable */
+        }
+    }
+    for (i = 1; i < nt; i++)
+    {
+        U1 *t = toks[i];
+        S2 len;
+
+        if (is_ident_start (t[0]) == 0)
+        {
+            continue;
+        }
+        if (is_number_token (t) == 1 || token_is_keyword (t) == 1)
+        {
+            continue;
+        }
+        len = (S2) strlen ((const char *) t);
+        if (len == 0 || t[len - 1] == '~' || t[0] == '~')
+        {
+            continue;
+        }
+        if (i > 0 && (t[0] == '#' ||
+                      (is_ident_start (toks[i - 1][0]) == 1 &&
+                       toks[i - 1][0] == '~')))
+        {
+            continue;         /* "#var ~ name" directive lines */
+        }
+        /* assignment destination: tracked as a write instead */
+        if (i + 1 < nt && (sv_is (toks[i + 1], ":=") == 1 ||
+                           sv_is (toks[i + 1], "=") == 1))
+        {
+            continue;
+        }
+        /* modern call/spawn target: "(value :name !)" */
+        if (i + 1 < nt && sv_is (toks[i + 1], ":") == 1)
+        {
+            continue;
+        }
+        /* the name after ":" is a function, not a variable */
+        if (sv_is (toks[i - 1], ":") == 1)
+        {
+            continue;
+        }
+        /* old style call "name (args)" */
+        if (i + 1 < nt && sv_is (toks[i + 1], "(") == 1)
+        {
+            continue;
+        }
+        /* function definition header "(name func)" */
+        if (i + 1 < nt && sv_is (toks[i + 1], "func") == 1)
+        {
+            continue;
+        }
+        if (n < max)
+        {
+            strcpy ((char *) out[n], (const char *) t);
+            n++;
+        }
+    }
+    return (n);
+}
+
+/* One direct call edge, deduplicated and bounded. */
+static void sv_race_add_callee (S2 race_callees[][SV_RACE_CALLEES],
+                                S2 race_ncallees[], S2 from, S2 to)
+{
+    S2 k;
+
+    if (from == to || from < 0 || to < 0)
+    {
+        return;
+    }
+    if (race_ncallees[from] >= SV_RACE_CALLEES)
+    {
+        return;
+    }
+    for (k = 0; k < race_ncallees[from]; k++)
+    {
+        if (race_callees[from][k] == to)
+        {
+            return;
+        }
+    }
+    race_callees[from][race_ncallees[from]++] = to;
+}
+
+/* Quoted, comma separated function name list of the selected parts, in part
+ * order, at most six names. */
+static S2 sv_race_name_list (struct sv_part *parts, S2 nparts,
+                             const U1 *select, U1 *out, S2 max)
+{
+    S2 p;
+    S2 fl = 0;
+    S2 n = 0;
+
+    out[0] = '\0';
+    for (p = 0; p < nparts && n < 6; p++)
+    {
+        S2 nlen;
+
+        if (select[p] == 0)
+        {
+            continue;
+        }
+        nlen = (S2) strlen ((const char *) parts[p].name);
+        if (fl + nlen + 8 >= max)
+        {
+            break;
+        }
+        if (n > 0)
+        {
+            out[fl++] = ',';
+            out[fl++] = ' ';
+        }
+        out[fl++] = '\'';
+        memcpy (&out[fl], parts[p].name, (size_t) nlen);
+        fl += nlen;
+        out[fl++] = '\'';
+        out[fl] = '\0';
+        n++;
+    }
+    return (n);
+}
+
 static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
 {
     static struct sv_lab_ref labs[SV_RACE_LABS];
-    static struct sv_shared_write writes[SV_RACE_WRITES];
+    static struct sv_shared_access accs[SV_RACE_ACCESSES];
+    static U1 part_in_reach[SV_RACE_ENTRIES][SV_RACE_PARTS];
+    static S2 race_callees[SV_RACE_PARTS][SV_RACE_CALLEES];
+    static S2 race_ncallees[SV_RACE_PARTS];
+    static U1 reads_buf[SV_RACE_READS][MAXSTRLEN + 1];
+    U1 entries[SV_RACE_ENTRIES];
     S2 nlabs = 0;
-    S2 nwrites = 0;
+    S2 naccs = 0;
+    S2 nentries = 0;
     S2 pi;
     S2 li;
+    S2 ei;
+    S2 depth;
 
     if (nparts <= 0 || nparts > SV_RACE_PARTS)
     {
         return;
     }
-    memset (sv_race_is_thread_part, 0, sizeof (sv_race_is_thread_part));
+    memset (sv_race_in_thread_ctx, 0, sizeof (sv_race_in_thread_ctx));
+    memset (part_in_reach, 0, sizeof (part_in_reach));
+    memset (race_ncallees, 0, sizeof (race_ncallees));
 
     /* pass 1: label -> function map from "(:func label loadl)". The label
      * variable lives in the loading function (usually main), but the thread
@@ -3684,7 +4082,7 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
         }
     }
 
-    /* pass 2: mark the thread entry functions whose label was spawned */
+    /* pass 2: collect the thread entry functions whose label was spawned */
     for (pi = 0; pi < nparts; pi++)
     {
         for (li = 0; li < parts[pi].count; li++)
@@ -3693,6 +4091,7 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
             S2 k;
             S2 pj;
             U1 label[MAXSTRLEN + 1];
+            U1 already = 0;
 
             if (sv_line_is_comment (parts[pi].lines[li]) == 1)
             {
@@ -3711,7 +4110,17 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                             if (strcmp ((const char *) parts[pj].name,
                                         (const char *) labs[k].func) == 0)
                             {
-                                sv_race_is_thread_part[pj] = 1;
+                                for (ei = 0; ei < nentries; ei++)
+                                {
+                                    if (entries[ei] == pj)
+                                    {
+                                        already = 1;
+                                    }
+                                }
+                                if (already == 0 && nentries < SV_RACE_ENTRIES)
+                                {
+                                    entries[nentries++] = pj;
+                                }
                             }
                         }
                     }
@@ -3720,12 +4129,119 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
         }
     }
 
-    /* pass 3: shared writes inside the thread functions */
+    /* pass 2b: direct call edges between parts, both call syntaxes */
+    for (pi = 0; pi < nparts; pi++)
+    {
+        for (li = 0; li < parts[pi].count; li++)
+        {
+            S2 nt;
+            S2 i;
+            S2 pj;
+
+            if (sv_line_is_comment (parts[pi].lines[li]) == 1)
+            {
+                continue;
+            }
+            nt = tokenize_line (parts[pi].lines[li], sv_tokens, SV_MAXTOK);
+            /* modern form: "(value :name !)" calls a local function when the
+             * name matches a part; intrinsics match no part and drop out. */
+            for (i = 0; i + 2 < nt; i++)
+            {
+                if (sv_is (sv_tokens[i], ":") == 1 &&
+                    sv_is (sv_tokens[i + 2], "!") == 1 &&
+                    is_ident_start (sv_tokens[i + 1][0]) == 1)
+                {
+                    for (pj = 0; pj < nparts; pj++)
+                    {
+                        if (strcmp ((const char *) parts[pj].name,
+                                    (const char *) sv_tokens[i + 1]) == 0)
+                        {
+                            sv_race_add_callee (race_callees, race_ncallees,
+                                                pi, pj);
+                        }
+                    }
+                }
+            }
+            /* old style form: "name (args)" */
+            if (nt > 1 && is_ident_start (sv_tokens[0][0]) == 1 &&
+                sv_is (sv_tokens[1], "(") == 1)
+            {
+                for (pj = 0; pj < nparts; pj++)
+                {
+                    if (strcmp ((const char *) parts[pj].name,
+                                (const char *) sv_tokens[0]) == 0)
+                    {
+                        sv_race_add_callee (race_callees, race_ncallees,
+                                            pi, pj);
+                    }
+                }
+            }
+        }
+    }
+
+    /* pass 2c: BFS from every thread entry over the call graph. The entry
+     * itself is level 0, direct callees level 1, up to --depth levels. Two
+     * functions of the same entry run sequentially, so only accesses of
+     * different entries can race. */
+    depth = (linter_bmc_cfg.depth > 0) ? linter_bmc_cfg.depth : 4;
+    if (depth > 16)
+    {
+        depth = 16;
+    }
+    for (ei = 0; ei < nentries; ei++)
+    {
+        S2 queue[SV_RACE_PARTS];
+        S2 qlevel[SV_RACE_PARTS];
+        S2 head = 0;
+        S2 qn = 0;
+        S2 k;
+
+        part_in_reach[ei][entries[ei]] = 1;
+        queue[qn] = entries[ei];
+        qlevel[qn] = 0;
+        qn++;
+        while (head < qn)
+        {
+            S2 cur = queue[head];
+            S2 lv = qlevel[head];
+
+            head++;
+            if (lv >= depth)
+            {
+                continue;
+            }
+            for (k = 0; k < race_ncallees[cur]; k++)
+            {
+                S2 nxt = race_callees[cur][k];
+
+                if (part_in_reach[ei][nxt] == 0 && qn < SV_RACE_PARTS)
+                {
+                    part_in_reach[ei][nxt] = 1;
+                    queue[qn] = nxt;
+                    qlevel[qn] = lv + 1;
+                    qn++;
+                }
+            }
+        }
+    }
+    for (pi = 0; pi < nparts; pi++)
+    {
+        for (ei = 0; ei < nentries; ei++)
+        {
+            if (part_in_reach[ei][pi] == 1)
+            {
+                sv_race_in_thread_ctx[pi] = 1;
+                break;
+            }
+        }
+    }
+
+    /* pass 3: shared writes and reads inside the thread contexts */
     for (pi = 0; pi < nparts; pi++)
     {
         S2 locked = 0;
 
-        if (sv_race_is_thread_part[pi] == 0)
+        if (sv_race_in_thread_ctx[pi] == 0)
         {
             continue;
         }
@@ -3733,6 +4249,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
         {
             S2 nt;
             S2 ev;
+            S2 nr;
+            S2 rk;
             U1 target[MAXSTRLEN + 1];
 
             if (sv_line_is_comment (parts[pi].lines[li]) == 1)
@@ -3750,119 +4268,230 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                 locked = 0;
             }
             if (sv_shared_target (nt, sv_tokens, target) == 1 &&
-                nwrites < SV_RACE_WRITES)
+                naccs < SV_RACE_ACCESSES)
             {
-                strcpy ((char *) writes[nwrites].var, (const char *) target);
-                writes[nwrites].part = (S2) pi;
-                writes[nwrites].li = li;
-                writes[nwrites].locked = (U1) locked;
-                nwrites++;
+                strcpy ((char *) accs[naccs].var, (const char *) target);
+                accs[naccs].part = (S2) pi;
+                accs[naccs].li = li;
+                accs[naccs].locked = (U1) locked;
+                accs[naccs].is_write = 1;
+                naccs++;
+            }
+            nr = sv_shared_reads (nt, sv_tokens, reads_buf, SV_RACE_READS);
+            for (rk = 0; rk < nr && naccs < SV_RACE_ACCESSES; rk++)
+            {
+                strcpy ((char *) accs[naccs].var,
+                        (const char *) reads_buf[rk]);
+                accs[naccs].part = (S2) pi;
+                accs[naccs].li = li;
+                accs[naccs].locked = (U1) locked;
+                accs[naccs].is_write = 0;
+                naccs++;
             }
         }
     }
 
-    /* R1: a shared variable written without lock by two or more thread
-     * functions. One FAIL per racing function, at its first write. */
+    /* Per-variable hazard analysis over the access table. R1 reports a
+     * shared variable written without lock from the contexts of two or more
+     * thread entries; R3 reports an unlocked write in one entry's context
+     * combined with an unlocked read in another entry's context. Accesses
+     * of the same entry (entry plus its callees) run sequentially, so only
+     * cross-entry pairs are hazards. */
     {
-        U1 done[SV_RACE_WRITES];
+        U1 done[SV_RACE_ACCESSES];
         S2 vi;
 
         memset (done, 0, sizeof (done));
-        for (vi = 0; vi < nwrites; vi++)
+        for (vi = 0; vi < naccs; vi++)
         {
             U1 var[MAXSTRLEN + 1];
-            U1 fnlist[4 * (MAXSTRLEN + 8)];
-            U1 name[LV_VC_NAME_MAX];
-            U1 msg[LV_VC_MSG_MAX];
-            S2 part_seen[SV_RACE_PARTS];
-            S2 first_li[SV_RACE_PARTS];
-            S2 nfree = 0;
-            S2 nnames = 0;
+            U1 entry_w[SV_RACE_ENTRIES];
+            U1 entry_r[SV_RACE_ENTRIES];
+            S2 n_w = 0;
+            S2 e;
             S2 j;
-            S2 p2;
-            S2 fl;
 
             if (done[vi] == 1)
             {
                 continue;
             }
-            strcpy ((char *) var, (const char *) writes[vi].var);
-            for (j = 0; j < nwrites; j++)
+            strcpy ((char *) var, (const char *) accs[vi].var);
+            for (j = 0; j < naccs; j++)
             {
-                if (strcmp ((const char *) writes[j].var,
+                if (strcmp ((const char *) accs[j].var,
                             (const char *) var) == 0)
                 {
                     done[j] = 1;
                 }
             }
-            memset (part_seen, 0, sizeof (part_seen));
-            for (j = 0; j < nwrites; j++)
+            for (e = 0; e < nentries; e++)
             {
-                if (strcmp ((const char *) writes[j].var,
-                            (const char *) var) != 0 ||
-                    writes[j].locked == 1)
+                entry_w[e] = 0;
+                entry_r[e] = 0;
+                for (j = 0; j < naccs; j++)
                 {
-                    continue;
+                    if (strcmp ((const char *) accs[j].var,
+                                (const char *) var) != 0 ||
+                        accs[j].locked == 1)
+                    {
+                        continue;
+                    }
+                    if (part_in_reach[e][accs[j].part] == 0)
+                    {
+                        continue;
+                    }
+                    if (accs[j].is_write == 1)
+                    {
+                        entry_w[e] = 1;
+                    }
+                    else
+                    {
+                        entry_r[e] = 1;
+                    }
                 }
-                if (part_seen[writes[j].part] == 0)
+                if (entry_w[e] == 1)
                 {
-                    part_seen[writes[j].part] = 1;
-                    first_li[writes[j].part] = writes[j].li;
-                    nfree++;
+                    n_w++;
                 }
             }
-            if (nfree < 2)
+
+            if (n_w >= 2)
             {
+                /* R1: write/write between different thread entries. One
+                 * FAIL per writing function, at its first unlocked write. */
+                U1 fnlist[4 * (MAXSTRLEN + 8)];
+                U1 name[LV_VC_NAME_MAX];
+                U1 msg[LV_VC_MSG_MAX];
+                U1 part_sel[SV_RACE_PARTS];
+                S2 first_li[SV_RACE_PARTS];
+                S2 p2;
+
+                memset (part_sel, 0, sizeof (part_sel));
+                for (j = 0; j < naccs; j++)
+                {
+                    if (strcmp ((const char *) accs[j].var,
+                                (const char *) var) != 0 ||
+                        accs[j].locked == 1 || accs[j].is_write == 0)
+                    {
+                        continue;
+                    }
+                    if (part_sel[accs[j].part] == 0 ||
+                        accs[j].li < first_li[accs[j].part])
+                    {
+                        part_sel[accs[j].part] = 1;
+                        first_li[accs[j].part] = accs[j].li;
+                    }
+                }
+                sv_race_name_list (parts, nparts, part_sel, fnlist,
+                                   (S2) sizeof (fnlist));
+                snprintf ((char *) msg, sizeof (msg),
+                          "data race hazard: shared variable '%.200s' is written by "
+                          "thread functions %.200s without synchronization",
+                          (const char *) var, (const char *) fnlist);
+
+                for (p2 = 0; p2 < nparts; p2++)
+                {
+                    if (part_sel[p2] == 0)
+                    {
+                        continue;
+                    }
+                    snprintf ((char *) c->cur_func, MAXSTRLEN + 1, "%s",
+                              (const char *) parts[p2].name);
+                    c->cur_func[MAXSTRLEN] = 0;
+                    sv_set_line (c, &parts[p2], first_li[p2]);
+                    snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.race.%lld",
+                              c->cur_func, (long long) c->cur_line);
+                    name[LV_VC_NAME_MAX - 1] = 0;
+                    vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
+                            c->cur_unroll, LV_VC_FAIL, (const char *) msg, NULL, 0);
+                }
                 continue;
             }
 
-            fl = 0;
-            fnlist[0] = '\0';
-            for (p2 = 0; p2 < nparts && nnames < 6; p2++)
+            /* R3: unlocked read/write hazard between different entries. */
             {
-                S2 nlen;
+                U1 wlist[2 * (MAXSTRLEN + 8)];
+                U1 rlist[2 * (MAXSTRLEN + 8)];
+                U1 name[LV_VC_NAME_MAX];
+                U1 msg[LV_VC_MSG_MAX];
+                U1 part_sel[SV_RACE_PARTS];
+                U1 part_w[SV_RACE_PARTS];
+                U1 part_r[SV_RACE_PARTS];
+                S2 first_li[SV_RACE_PARTS];
+                S2 conflict = 0;
+                S2 e1;
+                S2 e2;
+                S2 p2;
 
-                if (sv_race_is_thread_part[p2] == 0 || part_seen[p2] == 0)
+                for (e1 = 0; e1 < nentries && conflict == 0; e1++)
+                {
+                    for (e2 = 0; e2 < nentries; e2++)
+                    {
+                        if (e1 != e2 && entry_w[e1] == 1 &&
+                            entry_r[e2] == 1)
+                        {
+                            conflict = 1;
+                            break;
+                        }
+                    }
+                }
+                if (conflict == 0)
                 {
                     continue;
                 }
-                nlen = (S2) strlen ((const char *) parts[p2].name);
-                if (fl + nlen + 8 >= (S2) sizeof (fnlist))
+                memset (part_sel, 0, sizeof (part_sel));
+                memset (part_w, 0, sizeof (part_w));
+                memset (part_r, 0, sizeof (part_r));
+                for (j = 0; j < naccs; j++)
                 {
-                    break;
+                    if (strcmp ((const char *) accs[j].var,
+                                (const char *) var) != 0 ||
+                        accs[j].locked == 1)
+                    {
+                        continue;
+                    }
+                    if (part_sel[accs[j].part] == 0 ||
+                        accs[j].li < first_li[accs[j].part])
+                    {
+                        part_sel[accs[j].part] = 1;
+                        first_li[accs[j].part] = accs[j].li;
+                    }
+                    if (accs[j].is_write == 1)
+                    {
+                        part_w[accs[j].part] = 1;
+                    }
+                    else
+                    {
+                        part_r[accs[j].part] = 1;
+                    }
                 }
-                if (nnames > 0)
-                {
-                    fnlist[fl++] = ',';
-                    fnlist[fl++] = ' ';
-                }
-                fnlist[fl++] = '\'';
-                strcpy ((char *) &fnlist[fl], (const char *) parts[p2].name);
-                fl += nlen;
-                fnlist[fl++] = '\'';
-                fnlist[fl] = '\0';
-                nnames++;
-            }
-            snprintf ((char *) msg, sizeof (msg),
-                      "data race hazard: shared variable '%.200s' is written by "
-                      "thread functions %.200s without synchronization",
-                      (const char *) var, (const char *) fnlist);
+                sv_race_name_list (parts, nparts, part_w, wlist,
+                                   (S2) sizeof (wlist));
+                sv_race_name_list (parts, nparts, part_r, rlist,
+                                   (S2) sizeof (rlist));
+                snprintf ((char *) msg, sizeof (msg),
+                          "data race hazard: shared variable '%.200s' is "
+                          "written by %.100s and read by %.100s without "
+                          "synchronization",
+                          (const char *) var, (const char *) wlist,
+                          (const char *) rlist);
 
-            for (p2 = 0; p2 < nparts; p2++)
-            {
-                if (part_seen[p2] == 0)
+                for (p2 = 0; p2 < nparts; p2++)
                 {
-                    continue;
+                    if (part_sel[p2] == 0)
+                    {
+                        continue;
+                    }
+                    snprintf ((char *) c->cur_func, MAXSTRLEN + 1, "%s",
+                              (const char *) parts[p2].name);
+                    c->cur_func[MAXSTRLEN] = 0;
+                    sv_set_line (c, &parts[p2], first_li[p2]);
+                    snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.race.%lld",
+                              c->cur_func, (long long) c->cur_line);
+                    name[LV_VC_NAME_MAX - 1] = 0;
+                    vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
+                            c->cur_unroll, LV_VC_FAIL, (const char *) msg, NULL, 0);
                 }
-                snprintf ((char *) c->cur_func, MAXSTRLEN + 1, "%s",
-                          (const char *) parts[p2].name);
-                c->cur_func[MAXSTRLEN] = 0;
-                sv_set_line (c, &parts[p2], first_li[p2]);
-                snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.race.%lld",
-                          c->cur_func, (long long) c->cur_line);
-                name[LV_VC_NAME_MAX - 1] = 0;
-                vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
-                        c->cur_unroll, LV_VC_FAIL, (const char *) msg, NULL, 0);
             }
         }
     }
@@ -3926,10 +4555,11 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                 {
                     continue;
                 }
-                for (k = 0; k < nwrites; k++)
+                for (k = 0; k < naccs; k++)
                 {
-                    if (strcmp ((const char *) writes[k].var,
-                                (const char *) target) != 0)
+                    if (strcmp ((const char *) accs[k].var,
+                                (const char *) target) != 0 ||
+                        accs[k].is_write == 0)
                     {
                         continue;
                     }
