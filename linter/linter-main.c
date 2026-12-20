@@ -1135,8 +1135,10 @@ void linter_decl_string_addr (U1 *name)
     vars[vars_ind].type = QUADWORD;
     vars[vars_ind].strict_arg = 0;
     vars[vars_ind].initialized = 1;
-    vars[vars_ind].pointer_set = 0;
-    vars[vars_ind].is_pointer = 0;
+    // Compiler-generated string address: points to the string's data offset
+    // at load time, so it is always a valid, set pointer.
+    vars[vars_ind].pointer_set = 1;
+    vars[vars_ind].is_pointer = 1;
     vars[vars_ind].is_array = 0;
     vars[vars_ind].is_string = 0;
     vars[vars_ind].is_const = 0;         // compiler slot stays writable
