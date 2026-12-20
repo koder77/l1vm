@@ -1,0 +1,38 @@
+// manual test: function summary cache + nondet inputs
+(main func)
+    (set const-int64 1 zero 0)
+    (set int64 1 cz 0)
+
+    // two identical calls: second one should reuse the cached summary
+    // EXPECT (interval): two identical interprocedural div-by-zero findings
+    (cz :divarg !)
+    (cz :divarg !)
+
+    // different argument range: cache miss, full analysis, no finding
+    (set int64 1 cz2 7)
+    (cz2 :divarg !)
+
+    // nondet: n is initialized but completely unknown.
+    // The interval pass must not warn about an uninitialized use of n.
+    (set int64 1 n 0)
+    (nondet n :=)
+    (n nn :=)
+
+    // solver: the assumption excludes a zero divisor, so the division
+    // below must not produce a div0 verification condition
+    (nondet d :=)
+    (assume (d 0 !=))
+    (set const-int64 1 ten 10)
+    (ten d / q2 :=)
+    (assert (d 0 !=))
+
+    (255 zero 0 0 intr0)
+(funcend)
+
+(divarg func)
+    (set int64 1 ip_div_a 0)
+    (set int64 1 ip_div_r 0)
+    (set const-int64 1 ip_div_hundred 100)
+    (ip_div_a stpop)
+    (ip_div_hundred ip_div_a / ip_div_r :=)
+(funcend)

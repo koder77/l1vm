@@ -242,6 +242,30 @@ check "floating div by zero stays silent" "! grep -qF 'ds_z' <<< \"\$output\" &&
 check "double FAIL returns 1" "[ \"$status\" -eq 1 ]"
 rm -f "$double.sarif" "$double.l1lint"
 
+# 15. First-class "(assume ...)" / "(assert ...)" path constraints: bare
+# constraint lines feed Z3 like the comment annotations.  The contradicting
+# assumption FAILs and prunes; a satisfiable assumption stays silent and
+# does not prune (the assertion after it still fires); a provable assertion
+# stays silent; a satisfiable assumption over a "(nondet ...)" input makes
+# the following division provably unsafe; the interval pass treats the
+# constraint lines as opaque.
+assume="$here/bmc-assume.l1com"
+output="$("$linter" -bmc "$assume" 2>&1)"
+status=$?
+check "contradicting assumption FAILs" "grep -qF 'linter error: solver: assumption can never hold at this point' <<< \"\$output\""
+check "assumption FAIL has file and line" "grep -qF \"file: '$assume' line: 19\" <<< \"\$output\""
+check "contradicting assertion FAILs" "grep -qF 'linter error: solver: assertion is always false at this point' <<< \"\$output\""
+check "assertion FAIL has file and line" "grep -qF \"file: '$assume' line: 30\" <<< \"\$output\""
+check "assumption makes nondet division provably unsafe" "grep -qF 'linter error: solver: division by zero on every feasible path' <<< \"\$output\""
+check "nondet div0 FAIL has file and line" "grep -qF \"file: '$assume' line: 55\" <<< \"\$output\""
+check "interval pass stays silent on the nondet division" "[ \"$(grep -cF 'linter error: division by zero!' <<< \"$output\")\" -eq 0 ]"
+check "exactly three constraint VCs" "[ \"$(grep -cF 'linter error: solver:' <<< \"$output\")\" -eq 3 ]"
+check "VC summary counts the three FAILs" "grep -qF '3 named verification condition(s): 0 PASS, 3 FAIL, 0 UNKNOWN' <<< \"\$output\""
+check "satisfiable assumption stays silent" "[ \"$(grep -cF 'assumption can never hold' <<< \"$output\")\" -eq 1 ]"
+check "provably safe function stays silent" "! grep -qF 'aq_x' <<< \"\$output\""
+check "constraint FAILs return 1" "[ \"$status\" -eq 1 ]"
+rm -f "$assume.l1lint"
+
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi

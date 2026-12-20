@@ -61,7 +61,66 @@ extern S8 linter_bmc_vc_pass;
 extern S8 linter_bmc_vc_fail;
 extern S8 linter_bmc_vc_unknown;
 
-/* Plain interval/logic diagnostics captured for SARIF output. */
+/* Stable rule catalog shared by the interval pass, solver pass and SARIF. */
+enum
+{
+    LINTER_RULE_OTHER = 0,
+    LINTER_RULE_UNINIT_READ,
+    LINTER_RULE_DEAD_BRANCH,
+    LINTER_RULE_UNREACHABLE,
+    LINTER_RULE_STRICT_CALL,
+    LINTER_RULE_DIV_ZERO,
+    LINTER_RULE_BOUNDS,
+    LINTER_RULE_DATA_RACE,
+    LINTER_RULE_PRECONDITION,
+    LINTER_RULE_POSTCONDITION,
+    LINTER_RULE_ASSERTION,
+    LINTER_RULE_UNWIND,
+    LINTER_RULE_SHIFT,
+    LINTER_RULE_CONST_WRITE,
+    LINTER_RULE_ADDRESS,
+    LINTER_RULE_STACK,
+    LINTER_RULE_DUP_DECL
+};
+
+enum
+{
+    LV_CONF_HIGH = 1,
+    LV_CONF_MEDIUM = 2,
+    LV_CONF_LOW = 3
+};
+
+enum
+{
+    LV_REASON_SOLVER = 1,
+    LV_REASON_INTERVAL = 2,
+    LV_REASON_STRICT = 3,
+    LV_REASON_CONTRACT = 4,
+    LV_REASON_HEURISTIC = 5,
+    LV_REASON_UNMODELLED = 6,
+    LV_REASON_STRUCTURAL = 7
+};
+
+#define LINTER_RULE_ID_MAX    16
+#define LINTER_RULE_NAME_MAX  40
+#define LINTER_RULE_DESC_MAX  160
+#define LINTER_RULE_TAGS_MAX  64
+
+struct linter_rule
+{
+    U1 id[LINTER_RULE_ID_MAX];
+    U1 name[LINTER_RULE_NAME_MAX];
+    U1 description[LINTER_RULE_DESC_MAX];
+    U1 tags[LINTER_RULE_TAGS_MAX]; /* raw JSON array, e.g. ["correctness"] */
+};
+
+extern const struct linter_rule linter_rules[];
+extern const S2 linter_rule_count;
+
+const char *linter_confidence_name (U1 confidence);
+const char *linter_reason_name (U1 reason);
+
+/* Plain interval/logic diagnostics captured for the unified finding table. */
 #define LINTER_DIAG_MAX 4096
 #define LINTER_DIAG_MSG 512
 #define LINTER_DIAG_FILE (MAXSTRLEN + 1)
@@ -71,6 +130,9 @@ struct linter_diag
     U1 msg[LINTER_DIAG_MSG];
     U1 file[LINTER_DIAG_FILE];
     S8 line;
+    U1 rule;
+    U1 confidence;
+    U1 reason;
 };
 
 extern struct linter_diag linter_diags[LINTER_DIAG_MAX];

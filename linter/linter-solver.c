@@ -123,6 +123,7 @@ extern S2 ip_is_funcend (U1 *line);
 #define SVN_RETURN          9
 #define SVN_JMP             10
 #define SVN_LABEL           11
+#define SVN_NONDET          12
 
 /* parser stop reasons */
 #define SVSTOP_ELSE         100
@@ -235,8 +236,8 @@ struct sv_ctx
 };
 
 /* forward declaration: div/shift checks report before sv_report is defined */
-static void sv_report (struct sv_ctx *c, U1 kind, const char *short_name,
-                       const char *msg);
+static void sv_report (struct sv_ctx *c, U1 kind, U1 reason,
+                       const char *short_name, const char *msg);
 
 struct sv_val
 {
@@ -262,9 +263,9 @@ struct lv_trace_step
 
 /* forward declarations: the div/shift checks inside sv_apply_bin report and
  * capture witness traces long before these helpers are defined below. */
-static void sv_report_steps (struct sv_ctx *c, U1 kind, const char *short_name,
-                             const char *msg, struct lv_trace_step *steps,
-                             S2 nsteps);
+static void sv_report_steps (struct sv_ctx *c, U1 kind, U1 reason,
+                             const char *short_name, const char *msg,
+                             struct lv_trace_step *steps, S2 nsteps);
 static S2 sv_struct_trace (struct sv_ctx *c, struct sv_part *p,
                            struct sv_env *e, struct lv_trace_step *steps,
                            S2 max);
@@ -278,6 +279,9 @@ struct lv_vc
     S2 unroll;
     U1 kind;
     U1 status;
+    U1 rule;
+    U1 confidence;
+    U1 reason;
     S2 nsteps;
     const U1 *source_file;      /* stable argv string */
     U1 *source_text;            /* stable line buffer in sv_part */
@@ -520,6 +524,37 @@ static S2 sv_classify (U1 *line, S2 *nt_out)
     {
         if (nt_out) *nt_out = 0;
         return (0);
+    }
+
+    /* First-class path constraints: a bare "(assume ...)" or "(assert ...)"
+     * statement line feeds Z3 exactly like the comment annotation above.
+     * The line must start with the keyword group, so a statement that
+     * merely contains the word (a call named "reassume", say) is not
+     * misread as a constraint. */
+    if (line[p] == '(')
+    {
+        if (strncmp ((const char *) line + p, "(assume ", 8) == 0)
+        {
+            return (SVN_ASSUME);
+        }
+        if (strncmp ((const char *) line + p, "(assert ", 8) == 0)
+        {
+            return (SVN_ASSERT);
+        }
+    }
+
+    /* "(nondet x :=)" gives x a fresh unconstrained input (CBMC nondet).
+     * Lines with string literals are skipped so their contents cannot be
+     * misread as the keyword. */
+    if (strchr ((const char *) line, '"') == NULL)
+    {
+        for (i = 0; i < nt; i++)
+        {
+            if (sv_is (sv_tokens[i], "nondet") == 1)
+            {
+                return (SVN_NONDET);
+            }
+        }
     }
 
     for (i = 0; i < nt; i++)
@@ -1197,7 +1232,7 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
                     nsteps = sv_struct_trace (c, p, e, steps,
                                               LV_VC_TRACE_MAX);
                 }
-                sv_report_steps (c, LV_VC_DIV0,
+                sv_report_steps (c, LV_VC_DIV0, LV_REASON_SOLVER,
                                  strcmp (op, "%") == 0 ? "mod0" : "div0",
                                  (const char *) msg, steps, nsteps);
                 e->precise = 0;
@@ -1249,7 +1284,7 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
                     nsteps = sv_struct_trace (c, p, e, steps,
                                               LV_VC_TRACE_MAX);
                 }
-                sv_report_steps (c, LV_VC_SHIFT, "shift",
+                sv_report_steps (c, LV_VC_SHIFT, LV_REASON_SOLVER, "shift",
                                  "shift amount is outside [0, 63] on every feasible path!",
                                  steps, nsteps);
                 e->precise = 0;
@@ -1562,6 +1597,60 @@ static U1 vc_rank (U1 status)
     return (0);
 }
 
+static U1 vc_rule_for_kind (U1 kind)
+{
+    switch (kind)
+    {
+        case LV_VC_DIVERGENCE:   return (LINTER_RULE_UNREACHABLE);
+        case LV_VC_DEAD_BRANCH:  return (LINTER_RULE_DEAD_BRANCH);
+        case LV_VC_DEAD_LOOP:    return (LINTER_RULE_DEAD_BRANCH);
+        case LV_VC_ASSERT:       return (LINTER_RULE_ASSERTION);
+        case LV_VC_ASSUME:       return (LINTER_RULE_PRECONDITION);
+        case LV_VC_DIV0:         return (LINTER_RULE_DIV_ZERO);
+        case LV_VC_SHIFT:        return (LINTER_RULE_SHIFT);
+        case LV_VC_UNWIND:       return (LINTER_RULE_UNWIND);
+        case LV_VC_BOUNDS:       return (LINTER_RULE_BOUNDS);
+        case LV_VC_ALIGN:        return (LINTER_RULE_BOUNDS);
+        case LV_VC_CONST_WRITE:  return (LINTER_RULE_CONST_WRITE);
+        case LV_VC_ADDR_OVF:     return (LINTER_RULE_ADDRESS);
+        case LV_VC_STACK:        return (LINTER_RULE_STACK);
+        case LV_VC_PRE:          return (LINTER_RULE_PRECONDITION);
+        case LV_VC_POST:         return (LINTER_RULE_POSTCONDITION);
+        case LV_VC_CONTRACT:     return (LINTER_RULE_PRECONDITION);
+        case LV_VC_RACE:         return (LINTER_RULE_DATA_RACE);
+        default:                 return (LINTER_RULE_OTHER);
+    }
+}
+
+/* Record a verification result. UNKNOWN always downgrades to low confidence
+ * with reason "unmodelled"; proved results keep the caller's proof source
+ * (z3-proof vs structural rule) at high confidence. */
+static void vc_set_result (struct lv_vc *vc, U1 status, U1 reason)
+{
+    vc->status = status;
+    if (status == LV_VC_UNKNOWN)
+    {
+        vc->confidence = LV_CONF_LOW;
+        vc->reason = LV_REASON_UNMODELLED;
+    }
+    else
+    {
+        vc->confidence = LV_CONF_HIGH;
+        vc->reason = reason;
+    }
+}
+
+static const char *vc_rule_id (const struct lv_vc *vc)
+{
+    U1 rule = vc->rule;
+
+    if (rule == 0 || rule >= linter_rule_count)
+    {
+        rule = vc_rule_for_kind (vc->kind);
+    }
+    return ((const char *) linter_rules[rule].id);
+}
+
 static S2 vc_find (const char *name)
 {
     S2 i;
@@ -1625,8 +1714,8 @@ static void vc_publish (struct lv_vc *vc)
 
 /* Register a named verification condition. FAIL keeps the original linter
  * diagnostic format so the existing regression tests stay byte-identical. */
-static void vc_add (struct sv_ctx *c, U1 kind, const char *name, S2 line,
-                    S2 unroll, U1 status, const char *msg,
+static void vc_add (struct sv_ctx *c, U1 kind, U1 reason, const char *name,
+                    S2 line, S2 unroll, U1 status, const char *msg,
                     struct lv_trace_step *steps, S2 nsteps)
 {
     struct lv_vc *vc;
@@ -1649,7 +1738,7 @@ static void vc_add (struct sv_ctx *c, U1 kind, const char *name, S2 line,
         if (vc->status == LV_VC_PASS) linter_bmc_vc_pass--;
         else if (vc->status == LV_VC_UNKNOWN) linter_bmc_vc_unknown--;
         else if (vc->status == LV_VC_FAIL) linter_bmc_vc_fail--;
-        vc->status = status;
+        vc_set_result (vc, status, reason);
         vc->source_file = (const U1 *) sv_current_file (c);
         vc->source_text = c->cur_text;
         vc_publish (vc);
@@ -1669,7 +1758,8 @@ static void vc_add (struct sv_ctx *c, U1 kind, const char *name, S2 line,
     snprintf ((char *) vc->func, MAXSTRLEN + 1, "%s", c->cur_func);
     vc->func[MAXSTRLEN] = 0;
     vc->kind = kind;
-    vc->status = status;
+    vc_set_result (vc, status, reason);
+    vc->rule = vc_rule_for_kind (kind);
     vc->line = line;
     vc->unroll = unroll;
     vc->source_file = (const U1 *) sv_current_file (c);
@@ -1686,6 +1776,82 @@ static void vc_add (struct sv_ctx *c, U1 kind, const char *name, S2 line,
 
     linter_bmc_vc_total++;
     vc_publish (vc);
+}
+
+/* Turn plain interval/logic diagnostics into named VCs without printing them
+ * a second time. The interval pass already counted them in linter_warnings. */
+static void vc_add_plain_diags (void)
+{
+    S2 i;
+
+    for (i = 0; i < linter_diag_count; i++)
+    {
+        const struct linter_diag *d = &linter_diags[i];
+        U1 rule = d->rule;
+        U1 short_name[32];
+        U1 base[LV_VC_NAME_MAX];
+        U1 name[LV_VC_NAME_MAX];
+        struct lv_vc *vc;
+        S2 n;
+
+        if (rule == 0 || rule >= linter_rule_count)
+        {
+            rule = LINTER_RULE_OTHER;
+        }
+        {
+            const char *s = (const char *) linter_rules[rule].name;
+            size_t j = 0;
+
+            while (*s != '\0' && j + 1 < sizeof (short_name))
+            {
+                U1 ch = (U1) *s++;
+                if (ch >= 'A' && ch <= 'Z') ch = (U1) (ch + 32);
+                short_name[j++] = ch;
+            }
+            short_name[j] = 0;
+        }
+        snprintf ((char *) base, sizeof (base), "linter.%s.%d",
+                  (const char *) short_name, (int) d->line);
+        base[LV_VC_NAME_MAX - 1] = 0;
+        snprintf ((char *) name, sizeof (name), "%s", (const char *) base);
+        name[LV_VC_NAME_MAX - 1] = 0;
+        for (n = 2; vc_find ((const char *) name) >= 0 && n < 1000; n++)
+        {
+            int base_len = (int) strlen ((const char *) base);
+            int room = LV_VC_NAME_MAX - 1 - 8;
+
+            if (room < 0) room = 0;
+            if (base_len > room) base_len = room;
+            snprintf ((char *) name, sizeof (name), "%.*s#%d",
+                      base_len, (const char *) base, (int) n);
+            name[LV_VC_NAME_MAX - 1] = 0;
+        }
+
+        if (lv_vc_count >= L1VM_BMC_VC_MAX)
+        {
+            return;
+        }
+        vc = &lv_vcs[lv_vc_count++];
+        memset (vc, 0, sizeof (*vc));
+        snprintf ((char *) vc->name, LV_VC_NAME_MAX, "%.159s",
+                  (const char *) name);
+        vc->name[LV_VC_NAME_MAX - 1] = 0;
+        snprintf ((char *) vc->msg, LV_VC_MSG_MAX, "%s", (const char *) d->msg);
+        vc->msg[LV_VC_MSG_MAX - 1] = 0;
+        vc->func[0] = 0;
+        vc->kind = 0;
+        vc->status = LV_VC_FAIL;
+        vc->rule = rule;
+        vc->confidence = d->confidence;
+        vc->reason = d->reason;
+        vc->line = (S2) d->line;
+        vc->unroll = -1;
+        vc->source_file = d->file;
+        vc->source_text = NULL;
+
+        linter_bmc_vc_total++;
+        linter_bmc_vc_fail++;
+    }
 }
 
 static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
@@ -1912,8 +2078,8 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
                   c->cur_func, short_name, (int) line);
     }
     name[LV_VC_NAME_MAX - 1] = 0;
-    vc_add (c, kind, (const char *) name, line, c->cur_unroll,
-            status, msg, nsteps > 0 ? steps : NULL, nsteps);
+    vc_add (c, kind, LV_REASON_SOLVER, (const char *) name, line,
+            c->cur_unroll, status, msg, nsteps > 0 ? steps : NULL, nsteps);
 
     c->vc_part = saved_part;
     c->vc_env = saved_env;
@@ -1923,9 +2089,9 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
  * condition. Kept signature-compatible in output with the old sv_report.
  * The optional steps carry a structural witness trace (see sv_struct_trace)
  * for findings that are proved without a dedicated vc_check query. */
-static void sv_report_steps (struct sv_ctx *c, U1 kind, const char *short_name,
-                             const char *msg, struct lv_trace_step *steps,
-                             S2 nsteps)
+static void sv_report_steps (struct sv_ctx *c, U1 kind, U1 reason,
+                             const char *short_name, const char *msg,
+                             struct lv_trace_step *steps, S2 nsteps)
 {
     U1 name[LV_VC_NAME_MAX];
 
@@ -1951,15 +2117,15 @@ static void sv_report_steps (struct sv_ctx *c, U1 kind, const char *short_name,
     }
     name[LV_VC_NAME_MAX - 1] = 0;
 
-    vc_add (c, kind, (const char *) name, (S2) c->cur_line, c->cur_unroll,
-            LV_VC_FAIL, msg, steps, nsteps);
+    vc_add (c, kind, reason, (const char *) name, (S2) c->cur_line,
+            c->cur_unroll, LV_VC_FAIL, msg, steps, nsteps);
     warn_line_mark (sv_warn_key (c));
 }
 
-static void sv_report (struct sv_ctx *c, U1 kind, const char *short_name,
-                       const char *msg)
+static void sv_report (struct sv_ctx *c, U1 kind, U1 reason,
+                       const char *short_name, const char *msg)
 {
-    sv_report_steps (c, kind, short_name, msg, NULL, 0);
+    sv_report_steps (c, kind, reason, short_name, msg, NULL, 0);
 }
 
 static void sarif_string (FILE *f, const char *s)
@@ -2016,13 +2182,36 @@ static void sarif_uri (FILE *f, const char *s)
     fputc ('\"', f);
 }
 
-/* Machine readable CI output: one result per named verification condition. */
+static U1 vc_rule_used (U1 rule)
+{
+    S2 i;
+
+    for (i = 0; i < lv_vc_count; i++)
+    {
+        U1 r = lv_vcs[i].rule;
+
+        if (r == 0 || r >= linter_rule_count)
+        {
+            r = vc_rule_for_kind (lv_vcs[i].kind);
+        }
+        if (r == rule)
+        {
+            return (1);
+        }
+    }
+    return (0);
+}
+
+/* Machine readable CI output: one result per named verification condition.
+ * Plain interval/logic diagnostics are promoted into the same VC table. */
 static void bmc_write_sarif (const char *fname)
 {
     U1 path[MAXSTRLEN + 16];
     FILE *f;
     S2 i;
     S2 j;
+    S2 r;
+    S2 rules_emitted = 0;
 
     if (linter_bmc_cfg.sarif == 0)
     {
@@ -2038,59 +2227,40 @@ static void bmc_write_sarif (const char *fname)
     fputs ("{\n  \"version\": \"2.1.0\",\n", f);
     fputs ("  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n", f);
     fputs ("  \"runs\": [\n    {\n      \"tool\": {\"driver\": {\"name\": \"l1vm-linter\", \"rules\": [\n", f);
-    for (i = 0; i < lv_vc_count; i++)
+    for (r = 0; r < linter_rule_count; r++)
     {
+        if (vc_rule_used ((U1) r) == 0)
+        {
+            continue;
+        }
+        if (rules_emitted++) fputs (",\n", f);
         fputs ("        {\"id\": ", f);
-        sarif_string (f, (const char *) lv_vcs[i].name);
-        fputc ('}', f);
-        if (i + 1 < lv_vc_count) fputs (",\n", f);
+        sarif_string (f, (const char *) linter_rules[r].id);
+        fputs (", \"name\": ", f);
+        sarif_string (f, (const char *) linter_rules[r].name);
+        fputs (", \"shortDescription\": {\"text\": ", f);
+        sarif_string (f, (const char *) linter_rules[r].description);
+        fputs ("}, \"defaultConfiguration\": {\"level\": \"error\"}, "
+               "\"helpUri\": ", f);
+        sarif_string (f, "https://github.com/koder77/l1vm/blob/master/"
+                         "linter/README.md#linter-rule-catalog");
+        fputs (", \"properties\": {\"tags\": ", f);
+        fputs ((const char *) linter_rules[r].tags, f);
+        fputs ("}}", f);
     }
-    if (lv_vc_count > 0 && linter_diag_count > 0) fputs (",\n", f);
-    for (i = 0; i < linter_diag_count; i++)
-    {
-        char rule[LV_VC_NAME_MAX];
-
-        snprintf (rule, sizeof (rule), "linter.diag.%d", (int) (i + 1));
-        rule[LV_VC_NAME_MAX - 1] = 0;
-        fputs ("        {\"id\": ", f);
-        sarif_string (f, rule);
-        fputs (", \"name\": \"Linter diagnostic\", "
-               "\"shortDescription\": {\"text\": \"Plain linter diagnostic\"}}", f);
-        if (i + 1 < linter_diag_count) fputs (",\n", f);
-    }
-    if (lv_vc_count > 0 || linter_diag_count > 0) fputc ('\n', f);
+    if (rules_emitted > 0) fputc ('\n', f);
     fputs ("      ]}},\n      \"results\": [\n", f);
-
-    /* Plain interval/logic diagnostics have no named VC, but CI consumers
-     * still expect them in SARIF. Emit them first, then solver VCs. */
-    for (i = 0; i < linter_diag_count; i++)
-    {
-        char rule[LV_VC_NAME_MAX];
-        const char *level = "error";
-
-        snprintf (rule, sizeof (rule), "linter.diag.%d", (int) (i + 1));
-        rule[LV_VC_NAME_MAX - 1] = 0;
-        fputs ("        {\"ruleId\": ", f);
-        sarif_string (f, rule);
-        fprintf (f, ",\"level\": \"%s\",\"message\": {\"text\": ", level);
-        sarif_string (f, (const char *) linter_diags[i].msg);
-        fputs ("},\"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ", f);
-        sarif_uri (f, (const char *) linter_diags[i].file);
-        fprintf (f, "},\"region\": {\"startLine\": %d}}}],",
-                 (int) linter_diags[i].line);
-        fputs ("\"properties\": {\"status\": \"FAIL\", \"function\": \"\", \"bound\": -1}}", f);
-        if (i + 1 < linter_diag_count || lv_vc_count > 0) fputs (",\n", f);
-    }
 
     for (i = 0; i < lv_vc_count; i++)
     {
         const char *level = "none";
+        const char *rule_id = vc_rule_id (&lv_vcs[i]);
 
         if (lv_vcs[i].status == LV_VC_FAIL) level = "error";
         else if (lv_vcs[i].status == LV_VC_UNKNOWN) level = "warning";
 
         fputs ("        {\"ruleId\": ", f);
-        sarif_string (f, (const char *) lv_vcs[i].name);
+        sarif_string (f, rule_id);
         fprintf (f, ",\"level\": \"%s\",\"message\": {\"text\": ", level);
         sarif_string (f, (const char *) lv_vcs[i].msg);
         fputs ("},\"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ", f);
@@ -2098,10 +2268,15 @@ static void bmc_write_sarif (const char *fname)
                    fname : (const char *) lv_vcs[i].source_file);
         fprintf (f, "},\"region\": {\"startLine\": %d}}}],",
                  (int) lv_vcs[i].line);
-        fprintf (f, "\"properties\": {\"status\": \"%s\", \"function\": ",
+        fputs ("\"properties\": {\"vc\": ", f);
+        sarif_string (f, (const char *) lv_vcs[i].name);
+        fprintf (f, ", \"status\": \"%s\", \"function\": ",
                  vc_status_name (lv_vcs[i].status));
         sarif_string (f, (const char *) lv_vcs[i].func);
-        fprintf (f, ", \"bound\": %d}", (int) lv_vcs[i].unroll);
+        fprintf (f, ", \"confidence\": \"%s\", \"reason\": \"%s\", \"bound\": %d}",
+                 linter_confidence_name (lv_vcs[i].confidence),
+                 linter_reason_name (lv_vcs[i].reason),
+                 (int) lv_vcs[i].unroll);
 
         if (lv_vcs[i].nsteps > 0)
         {
@@ -2119,7 +2294,7 @@ static void bmc_write_sarif (const char *fname)
         if (i + 1 < lv_vc_count) fputs (",\n", f);
     }
 
-    if (lv_vc_count > 0 || linter_diag_count > 0) fputc ('\n', f);
+    if (lv_vc_count > 0) fputc ('\n', f);
     fputs ("      ]\n    }\n  ]\n}\n", f);
     fclose (f);
 }
@@ -2353,7 +2528,8 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
             snprintf ((char *) msg, sizeof (msg),
                       "array index %lld of '%.100s' is negative",
                       (long long) idx, (const char *) toks[open - 1]);
-            sv_report (c, LV_VC_BOUNDS, "bounds.neg", (const char *) msg);
+            sv_report (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL, "bounds.neg",
+                       (const char *) msg);
         }
         else if (idx > array_bytes - (S8) p->vars[vi].elem_size)
         {
@@ -2361,7 +2537,8 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
                       "array index %lld of '%.100s' exceeds its %lld bytes",
                       (long long) idx, (const char *) toks[open - 1],
                       (long long) array_bytes);
-            sv_report (c, LV_VC_BOUNDS, "bounds.range", (const char *) msg);
+            sv_report (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL, "bounds.range",
+                       (const char *) msg);
         }
         else if (p->vars[vi].elem_size > 1 &&
                  (idx & ((S8) p->vars[vi].elem_size - 1)) != 0)
@@ -2371,7 +2548,8 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
                       "%u byte element",
                       (long long) idx, (const char *) toks[open - 1],
                       (unsigned int) p->vars[vi].elem_size);
-            sv_report (c, LV_VC_BOUNDS, "bounds.align", (const char *) msg);
+            sv_report (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL, "bounds.align",
+                       (const char *) msg);
         }
         return;
     }
@@ -2396,9 +2574,9 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
             snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.bounds.%lld",
                       c->cur_func, (long long) c->cur_line);
             name[LV_VC_NAME_MAX - 1] = 0;
-            vc_add (c, LV_VC_BOUNDS, (const char *) name,
-                    (S2) c->cur_line, c->cur_unroll, LV_VC_UNKNOWN,
-                    (const char *) msg, NULL, 0);
+            vc_add (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL,
+                    (const char *) name, (S2) c->cur_line, c->cur_unroll,
+                    LV_VC_UNKNOWN, (const char *) msg, NULL, 0);
             return;
         }
 
@@ -2727,6 +2905,59 @@ static struct sv_val sv_annotation (struct sv_ctx *c, struct sv_part *p,
     return (sv_eval (c, p, e, nt, sv_tokens, start, end));
 }
 
+/* "(nondet x :=)" gives x a fresh unconstrained input of its declared
+ * type — the CBMC nondet input. Nothing may be assumed about its value,
+ * so any previous value of the variable is dropped. */
+static void sv_apply_nondet (struct sv_ctx *c, struct sv_part *p,
+                             struct sv_env *e, S2 line_idx)
+{
+    U1 *line = p->lines[line_idx];
+    S2 nt;
+    S2 i;
+    S2 op = -1;
+    U1 *target = NULL;
+    S2 vi;
+
+    nt = tokenize_line (line, sv_tokens, SV_MAXTOK);
+    for (i = 0; i < nt; i++)
+    {
+        if (sv_is (sv_tokens[i], ":=") == 1 || sv_is (sv_tokens[i], "=") == 1)
+        {
+            op = i;
+        }
+    }
+    if (op > 0 && sv_is (sv_tokens[op - 1], "nondet") != 1 &&
+        is_ident_start (sv_tokens[op - 1][0]) == 1)
+    {
+        target = sv_tokens[op - 1];
+    }
+    else
+    {
+        for (i = 0; i + 1 < nt; i++)
+        {
+            if (sv_is (sv_tokens[i], "nondet") == 1 &&
+                is_ident_start (sv_tokens[i + 1][0]) == 1)
+            {
+                target = sv_tokens[i + 1];
+                break;
+            }
+        }
+    }
+    if (target == NULL)
+    {
+        e->precise = 0;
+        return;
+    }
+    vi = sv_find_var (p, target);
+    if (vi < 0 || p->vars[vi].modeled == 0)
+    {
+        /* unknown or unmodelled destination: nothing can be proved */
+        e->precise = 0;
+        return;
+    }
+    e->v[vi] = sv_fresh_var (c, p, e, vi);
+}
+
 /* ------------------------------------------------------------------------- */
 /* control flow tree                                                         */
 /* ------------------------------------------------------------------------- */
@@ -3014,8 +3245,8 @@ static void sv_contract_check (struct sv_ctx *c, U1 region,
                   c->cur_func, short_name, (long long) c->cur_line);
     }
     name[LV_VC_NAME_MAX - 1] = 0;
-    vc_add (c, kind, (const char *) name, (S2) c->cur_line, c->cur_unroll,
-            status, msg, NULL, 0);
+    vc_add (c, kind, LV_REASON_SOLVER, (const char *) name,
+            (S2) c->cur_line, c->cur_unroll, status, msg, NULL, 0);
 }
 
 static void sv_exec_if (struct sv_ctx *c, struct sv_part *p,
@@ -3055,13 +3286,13 @@ static void sv_exec_if (struct sv_ctx *c, struct sv_part *p,
         }
         else if (then_ok == 0 && else_ok == 1)
         {
-            sv_report (c, LV_VC_DEAD_BRANCH, "dead.then",
-                           "condition is always false, the then branch is dead code");
+            sv_report (c, LV_VC_DEAD_BRANCH, LV_REASON_SOLVER, "dead.then",
+                       "condition is always false, the then branch is dead code");
         }
         else if (then_ok == 1 && else_ok == 0)
         {
-            sv_report (c, LV_VC_DEAD_BRANCH, "dead.else",
-                           "condition is always true, the else branch is dead code");
+            sv_report (c, LV_VC_DEAD_BRANCH, LV_REASON_SOLVER, "dead.else",
+                       "condition is always true, the else branch is dead code");
         }
     }
 
@@ -3255,8 +3486,9 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                     sv_unwind_check (c, p, n, be, cond);
                     if (iter == 0 && t == 0 && f == 1 && be->precise == 1)
                     {
-                        sv_report (c, LV_VC_DEAD_LOOP, "dead.loop",
-                                     "loop condition is always false, the loop body is dead code");
+                        sv_report (c, LV_VC_DEAD_LOOP, LV_REASON_SOLVER,
+                                   "dead.loop",
+                                   "loop condition is always false, the loop body is dead code");
                     }
                     if (t == 1)
                     {
@@ -3594,8 +3826,9 @@ static struct sv_list sv_exec_block (struct sv_ctx *c, struct sv_part *p,
                             S2 never = sv_check (c, e->pc, a);
                             if (never == 0)
                             {
-                                sv_report (c, LV_VC_ASSERT, "assert",
-                                 "assertion is always false at this point");
+                                sv_report (c, LV_VC_ASSERT, LV_REASON_SOLVER,
+                                           "assert",
+                                           "assertion is always false at this point");
                             }
                         }
                         else if (r == -1)
@@ -3626,8 +3859,9 @@ static struct sv_list sv_exec_block (struct sv_ctx *c, struct sv_part *p,
 
                         if (r == 0 && e->precise == 1 && c->truncated == 0)
                         {
-                            sv_report (c, LV_VC_ASSUME, "assume",
-                                 "assumption can never hold at this point");
+                            sv_report (c, LV_VC_ASSUME, LV_REASON_SOLVER,
+                                       "assume",
+                                       "assumption can never hold at this point");
                         }
                         e->pc = hold;
                         if (r == 0 && e->precise == 1)
@@ -3643,6 +3877,12 @@ static struct sv_list sv_exec_block (struct sv_ctx *c, struct sv_part *p,
                     sv_list_add (c, &next, e);
                     break;
                 }
+
+                case SVN_NONDET:
+                    sv_set_line (c, p, n->line);
+                    sv_apply_nondet (c, p, e, n->line);
+                    sv_list_add (c, &next, e);
+                    break;
 
                 case SVN_IF:
                     sv_exec_if (c, p, n, e, &next, &out);
@@ -4059,8 +4299,9 @@ static void sv_unsafe_audit (struct sv_ctx *c, struct sv_part *p)
             snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.unsafe.%lld",
                       c->cur_func, (long long) c->cur_line);
             name[LV_VC_NAME_MAX - 1] = 0;
-            vc_add (c, LV_VC_BOUNDS, (const char *) name, (S2) c->cur_line,
-                    c->cur_unroll, status, msg, NULL, 0);
+            vc_add (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL,
+                    (const char *) name, (S2) c->cur_line, c->cur_unroll,
+                    status, msg, NULL, 0);
             li = end;
         }
         else
@@ -4834,7 +5075,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                     snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.race.%lld",
                               c->cur_func, (long long) c->cur_line);
                     name[LV_VC_NAME_MAX - 1] = 0;
-                    vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
+                    vc_add (c, LV_VC_RACE, LV_REASON_STRUCTURAL,
+                            (const char *) name, (S2) c->cur_line,
                             c->cur_unroll, LV_VC_FAIL, (const char *) msg,
                             steps, nsteps);
                 }
@@ -4931,7 +5173,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                     snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.race.%lld",
                               c->cur_func, (long long) c->cur_line);
                     name[LV_VC_NAME_MAX - 1] = 0;
-                    vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
+                    vc_add (c, LV_VC_RACE, LV_REASON_STRUCTURAL,
+                            (const char *) name, (S2) c->cur_line,
                             c->cur_unroll, LV_VC_FAIL, (const char *) msg,
                             steps, nsteps);
                 }
@@ -5055,9 +5298,10 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                               "%.80s.race.%lld", c->cur_func,
                               (long long) c->cur_line);
                     name[LV_VC_NAME_MAX - 1] = 0;
-                    vc_add (c, LV_VC_RACE, (const char *) name,
-                            (S2) c->cur_line, c->cur_unroll, LV_VC_FAIL,
-                            (const char *) msg, steps, nsteps);
+                    vc_add (c, LV_VC_RACE, LV_REASON_STRUCTURAL,
+                            (const char *) name, (S2) c->cur_line,
+                            c->cur_unroll, LV_VC_FAIL, (const char *) msg,
+                            steps, nsteps);
                     break;
                 }
             }
@@ -5203,6 +5447,20 @@ void linter_solver_file (const char *fname)
         sv_free_part (&parts[i]);
     }
     free (parts);
+
+    /* Promote interval/logic diagnostics into named VCs before reporting. */
+    vc_add_plain_diags ();
+
+    for (S2 dbg_i = 0; dbg_i < lv_vc_count; dbg_i++)
+    {
+        fprintf (stderr, "DBG vc[%d]: name='%s' line=%d status=%d msg='%.60s'\n",
+                 (int) dbg_i, (const char *) lv_vcs[dbg_i].name,
+                 (int) lv_vcs[dbg_i].line, (int) lv_vcs[dbg_i].status,
+                 (const char *) lv_vcs[dbg_i].msg);
+    }
+    fprintf (stderr, "DBG counters: total=%lli pass=%lli fail=%lli unknown=%lli count=%d\n",
+             linter_bmc_vc_total, linter_bmc_vc_pass, linter_bmc_vc_fail,
+             linter_bmc_vc_unknown, (int) lv_vc_count);
 
     if (linter_bmc_cfg.bmc == 1)
     {

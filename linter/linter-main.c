@@ -263,6 +263,7 @@ struct ip_func
 struct ip_func *ip_funcs = NULL;
 S2 ip_funcs_ind = -1;
 U1 ip_enabled = 1;
+U1 ip_cache_enabled = 1;      // --no-ip-cache turns summary reuse off
 S8 ip_total_lines ALIGN = 0;
 U1 ip_sandbox_active = 0;
 S2 ip_sandbox_depth = 0;
@@ -279,6 +280,8 @@ void ip_capture_return (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line);
 void ip_cleanup (void);
 S2 ip_find_func (U1 *name);
 S2 ip_func_returns_value (S2 fi);
+U1 handle_constraint_line (U1 *line);
+void ip_cache_free_all (void);
 
 // pointer only const type and not as a target to vallue copy
 U1 pointer_strict = 0;
@@ -315,11 +318,165 @@ void print_lint_location (void)
 }
 
 // ---------------------------------------------------------------------------
-// Diagnostic capture for SARIF: the interval/logic pass reports plain text
-// diagnostics (there are no named VCs for them). Keep a copy of each
-// linter error message together with its source location so bmc_write_sarif
-// can include them as results alongside solver VCs.
+// Shared finding model: the interval/logic pass reports plain text diagnostics,
+// but each captured message is promoted into a named VC by the solver pass.
+// Keep the message, source location, rule ID, confidence and reason here so the
+// summary and SARIF writer use the same table as solver VCs.
 // ---------------------------------------------------------------------------
+const struct linter_rule linter_rules[] =
+{
+    {"L1VM099", "OTHER", "Unclassified linter diagnostic", "[\"diagnostic\"]"},
+    {"L1VM001", "UNINIT_READ", "Variable is read before it is initialized", "[\"correctness\"]"},
+    {"L1VM002", "DEAD_BRANCH", "Condition is constant: a branch is dead code", "[\"logic\"]"},
+    {"L1VM003", "UNREACHABLE_CODE", "Control flow cannot reach this line", "[\"logic\"]"},
+    {"L1VM004", "STRICT_CALL", "Strict function call or return contract violation", "[\"strict\"]"},
+    {"L1VM005", "DIV_ZERO", "Division by zero on every feasible path", "[\"correctness\"]"},
+    {"L1VM006", "BOUNDS", "Memory access may be out of bounds", "[\"security\"]"},
+    {"L1VM007", "DATA_RACE", "Concurrent access to shared state", "[\"concurrency\"]"},
+    {"L1VM008", "PRECONDITION", "Function precondition does not hold", "[\"contract\"]"},
+    {"L1VM009", "POSTCONDITION", "Function postcondition does not hold", "[\"contract\"]"},
+    {"L1VM010", "ASSERTION", "Assertion cannot hold at this point", "[\"assertion\"]"},
+    {"L1VM011", "UNWIND", "Loop unwinding bound was exceeded", "[\"unwinding\"]"},
+    {"L1VM012", "SHIFT", "Shift amount is out of range", "[\"bitwise\"]"},
+    {"L1VM013", "CONST_WRITE", "Assignment to a constant variable", "[\"correctness\"]"},
+    {"L1VM014", "ADDRESS", "Pointer or address use is unsafe", "[\"pointer\"]"},
+    {"L1VM015", "STACK", "Stack depth is inconsistent across paths", "[\"stack\"]"},
+    {"L1VM016", "DUP_DECL", "Variable is declared more than once", "[\"maintainability\"]"}
+};
+
+const S2 linter_rule_count = (S2) (sizeof (linter_rules) / sizeof (linter_rules[0]));
+
+const char *linter_confidence_name (U1 confidence)
+{
+    if (confidence == LV_CONF_HIGH) return ("high");
+    if (confidence == LV_CONF_MEDIUM) return ("medium");
+    return ("low");
+}
+
+const char *linter_reason_name (U1 reason)
+{
+    if (reason == LV_REASON_SOLVER) return ("z3-proof");
+    if (reason == LV_REASON_INTERVAL) return ("interval");
+    if (reason == LV_REASON_STRICT) return ("strict-call");
+    if (reason == LV_REASON_CONTRACT) return ("contract");
+    if (reason == LV_REASON_UNMODELLED) return ("unmodelled");
+    if (reason == LV_REASON_STRUCTURAL) return ("structural");
+    return ("heuristic");
+}
+
+static void linter_diag_classify (const char *msg, U1 *rule,
+                                  U1 *confidence, U1 *reason)
+{
+    const char *s = (msg != NULL) ? msg : "";
+
+    *rule = LINTER_RULE_OTHER;
+    *confidence = LV_CONF_MEDIUM;
+    *reason = LV_REASON_HEURISTIC;
+
+    if (strstr (s, "assertion is always false") != NULL ||
+        strstr (s, "assumption can never hold") != NULL)
+    {
+        *rule = LINTER_RULE_ASSERTION;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_CONTRACT;
+    }
+    else if (strstr (s, "condition is always") != NULL ||
+             strstr (s, "condition can never be true") != NULL ||
+             strstr (s, "loop condition is always false") != NULL)
+    {
+        *rule = LINTER_RULE_DEAD_BRANCH;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "unreachable code") != NULL)
+    {
+        *rule = LINTER_RULE_UNREACHABLE;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "used before it is set") != NULL ||
+             strstr (s, "used before it is initialized") != NULL ||
+             strstr (s, "uninitialized") != NULL)
+    {
+        *rule = LINTER_RULE_UNINIT_READ;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "declared more than once") != NULL)
+    {
+        *rule = LINTER_RULE_DUP_DECL;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_STRUCTURAL;
+    }
+    else if (strstr (s, "division by zero") != NULL)
+    {
+        *rule = LINTER_RULE_DIV_ZERO;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "shift amount") != NULL)
+    {
+        *rule = LINTER_RULE_SHIFT;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "assignment to constant") != NULL)
+    {
+        *rule = LINTER_RULE_CONST_WRITE;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "stack depth differs") != NULL)
+    {
+        *rule = LINTER_RULE_STACK;
+        *confidence = LV_CONF_MEDIUM;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "bounds") != NULL ||
+             strstr (s, "out of range") != NULL ||
+             strstr (s, "index") != NULL)
+    {
+        *rule = LINTER_RULE_BOUNDS;
+        *confidence = LV_CONF_MEDIUM;
+        *reason = LV_REASON_INTERVAL;
+    }
+    else if (strstr (s, "race") != NULL ||
+             strstr (s, "thread") != NULL)
+    {
+        *rule = LINTER_RULE_DATA_RACE;
+        *confidence = LV_CONF_MEDIUM;
+        *reason = LV_REASON_HEURISTIC;
+    }
+    else if (strstr (s, "precondition") != NULL)
+    {
+        *rule = LINTER_RULE_PRECONDITION;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_CONTRACT;
+    }
+    else if (strstr (s, "postcondition") != NULL ||
+             strstr (s, "return value") != NULL)
+    {
+        *rule = LINTER_RULE_POSTCONDITION;
+        *confidence = LV_CONF_HIGH;
+        *reason = LV_REASON_CONTRACT;
+    }
+    else if (strstr (s, "pointer") != NULL ||
+             strstr (s, "address") != NULL)
+    {
+        *rule = LINTER_RULE_ADDRESS;
+        *confidence = LV_CONF_MEDIUM;
+        *reason = LV_REASON_HEURISTIC;
+    }
+    else if (strstr (s, "strict") != NULL ||
+             strstr (s, "invalid variable") != NULL ||
+             strstr (s, "variable ends not with 'R'") != NULL)
+    {
+        *rule = LINTER_RULE_STRICT_CALL;
+        *confidence = LV_CONF_MEDIUM;
+        *reason = LV_REASON_STRICT;
+    }
+}
+
 struct linter_diag linter_diags[LINTER_DIAG_MAX];
 S8 linter_diag_count = 0;
 U1 linter_last_msg[LINTER_DIAG_MSG];
@@ -327,7 +484,8 @@ S8 linter_last_diag_line = 0;
 U1 linter_last_diag_file[LINTER_DIAG_FILE];
 U1 linter_pending_detail[LINTER_DIAG_MSG];
 
-void linter_diag_add (const char *msg, const char *file, S8 line);
+void linter_diag_add (const char *msg, const char *file, S8 line,
+                      U1 rule, U1 confidence, U1 reason);
 
 static void linter_diag_trim_newline (U1 *s)
 {
@@ -395,9 +553,18 @@ int linter_printf (const char *fmt, ...)
     n = vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
     va_end (ap);
 
-    if (strncmp ((const char *) buf, "linter error", 12) == 0)
+    // Diagnostics printed while the interprocedural sandbox runs are captured
+    // with the sandbox output and re-emitted (attributed to the call site) by
+    // ip_report_capture() once the sandbox exits. Recording them here as well
+    // would add phantom findings at the sandbox-internal line numbers, so the
+    // capture table and the detail state only see top-level messages.
+    if (ip_sandbox_depth == 0 &&
+        strncmp ((const char *) buf, "linter error", 12) == 0)
     {
         U1 msg[LINTER_DIAG_MSG];
+        U1 diag_rule;
+        U1 diag_confidence;
+        U1 diag_reason;
 
         snprintf ((char *) msg, sizeof (msg), "%s", (const char *) buf);
         msg[LINTER_DIAG_MSG - 1] = 0;
@@ -447,13 +614,17 @@ int linter_printf (const char *fmt, ...)
             linter_last_diag_line = linenum;
         }
         linter_last_diag_file[LINTER_DIAG_FILE - 1] = 0;
+        linter_diag_classify ((const char *) linter_last_msg, &diag_rule,
+                              &diag_confidence, &diag_reason);
         linter_diag_add ((const char *) linter_last_msg,
                          (const char *) linter_last_diag_file,
-                         linter_last_diag_line);
+                         linter_last_diag_line,
+                         diag_rule, diag_confidence, diag_reason);
     }
-    else if (strncmp ((const char *) buf, "parse_line:", 11) == 0 ||
-             strncmp ((const char *) buf, "parse-line:", 11) == 0 ||
-             strncmp ((const char *) buf, "error:", 6) == 0)
+    else if (ip_sandbox_depth == 0 &&
+             (strncmp ((const char *) buf, "parse_line:", 11) == 0 ||
+              strncmp ((const char *) buf, "parse-line:", 11) == 0 ||
+              strncmp ((const char *) buf, "error:", 6) == 0))
     {
         linter_diag_add_detail ((const char *) buf);
     }
@@ -463,7 +634,8 @@ int linter_printf (const char *fmt, ...)
     return (n);
 }
 
-void linter_diag_add (const char *msg, const char *file, S8 line)
+void linter_diag_add (const char *msg, const char *file, S8 line,
+                      U1 rule, U1 confidence, U1 reason)
 {
     struct linter_diag *d;
 
@@ -483,6 +655,9 @@ void linter_diag_add (const char *msg, const char *file, S8 line)
               file != NULL ? file : "(unknown)");
     d->file[LINTER_DIAG_FILE - 1] = 0;
     d->line = line;
+    d->rule = rule;
+    d->confidence = confidence;
+    d->reason = reason;
 }
 
 
@@ -7861,6 +8036,17 @@ S2 parse_line (U1 *line)
 
     line_len = strlen_safe ((const char *) line, MAXSTRLEN);
 
+    // CBMC-style path constraints and nondet inputs: "(assume (cond))",
+    // "(assert (cond))" and "(nondet x :=)". They have no stack, memory or
+    // control-flow effects of their own, so the generic checks are skipped.
+    // Return 0: the line is consumed silently (the solver pass reports
+    // constraint violations as verification conditions); a non-zero return
+    // would make the main loop print a bare "linter error:" marker.
+    if (handle_constraint_line (line) == 1)
+    {
+        return (0);
+    }
+
     // enhanced safety checks: uninitialized pointers, array bounds, ...
     if (safety_check_line (line) != 0)
     {
@@ -9879,6 +10065,97 @@ U1 handle_annotation_comment (U1 *line)
     return (0);
 }
 
+// CBMC-style instruction-level constraints and nondet inputs:
+//   (assume (condition))   the condition holds from this point on
+//   (assert (condition))   the condition must hold at this program point
+//   (nondet x :=)          x receives an unconstrained value of its type
+// The interval pass treats assume/assert lines as opaque statements: the
+// solver pass is what turns them into Z3 path constraints and verification
+// conditions (see sv_classify / sv_apply_nondet), so printing anything here
+// would only duplicate findings and pollute the VC summary. The comment
+// forms "// (assume ...)" and "// (assert ...)" keep their interval-pass
+// behaviour. "(nondet x :=)" marks the target as initialized with a
+// completely unknown value, like any other assignment as far as the value
+// analysis is concerned. Returns 1 when the line was consumed.
+U1 handle_constraint_line (U1 *line)
+{
+    U1 *p;
+    U1 text[MAXSTRLEN + 1];
+    U1 *target = NULL;
+    S2 nt;
+    S2 i;
+    S2 op = -1;
+
+    p = line;
+    while (*p == ' ' || *p == '\t')
+    {
+        p++;
+    }
+    if (strncmp ((const char *) p, "(assume ", 8) == 0 ||
+        strncmp ((const char *) p, "(assert ", 8) == 0)
+    {
+        // opaque to the interval pass (the solver proves them)
+        return (1);
+    }
+    if (strchr ((const char *) p, '"') != NULL)
+    {
+        // string literals may contain the word "nondet"; never scan those
+        return (0);
+    }
+
+    // nondet scan: only a standalone "nondet" token counts
+    strncpy ((char *) text, (const char *) p, MAXSTRLEN);
+    text[MAXSTRLEN] = '\0';
+    nt = tokenize_line (text, annotation_tokens, MAXTOKENS);
+    for (i = 0; i < nt; i++)
+    {
+        if (strcmp ((const char *) annotation_tokens[i], "nondet") == 0)
+        {
+            break;
+        }
+    }
+    if (i >= nt)
+    {
+        return (0);
+    }
+
+    // target: the variable written by this line, i.e. the token before
+    // ":=" / "=" (when it is not "nondet" itself) or the identifier
+    // directly after the "nondet" token
+    for (i = 0; i < nt; i++)
+    {
+        if (strcmp ((const char *) annotation_tokens[i], ":=") == 0 ||
+            strcmp ((const char *) annotation_tokens[i], "=") == 0)
+        {
+            op = i;
+        }
+    }
+    if (op > 0 &&
+        strcmp ((const char *) annotation_tokens[op - 1], "nondet") != 0 &&
+        is_ident_start (annotation_tokens[op - 1][0]) == 1)
+    {
+        target = annotation_tokens[op - 1];
+    }
+    else
+    {
+        for (i = 0; i + 1 < nt; i++)
+        {
+            if (strcmp ((const char *) annotation_tokens[i], "nondet") == 0 &&
+                is_ident_start (annotation_tokens[i + 1][0]) == 1)
+            {
+                target = annotation_tokens[i + 1];
+                break;
+            }
+        }
+    }
+    if (target != NULL)
+    {
+        // the variable is initialized but its value is completely unknown
+        mark_var_written (target);
+    }
+    return (1);
+}
+
 // ---------------------------------------------------------------------------
 // interprocedural data-flow analysis: collection pre-pass and call sandbox
 // ---------------------------------------------------------------------------
@@ -10581,6 +10858,7 @@ void ip_free_funcs (void)
 
 void ip_cleanup (void)
 {
+    ip_cache_free_all ();
     ip_free_funcs ();
 }
 
@@ -10941,6 +11219,214 @@ void ip_report_capture (char *capture, U1 *callee, U1 *caller, U1 nested)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Infer-style function summary cache.
+//
+// The sandbox analysis of a call depends only on the callee name, the actual
+// argument ranges, the caller-visible variable table and a few analysis mode
+// flags. Identical calls therefore produce identical effects. Cache the
+// result of one sandbox run and re-apply it at later call sites with the same
+// signature instead of re-walking the callee body. Only top-level calls are
+// cached; a nested sandbox always re-runs because its caller context differs.
+// A cache miss is always possible (eviction, signature mismatch), so reuse
+// can only make the analysis faster, never less precise.
+// ---------------------------------------------------------------------------
+
+#define IP_CACHE_MAX 256
+
+struct ip_cache_sig
+{
+    U1 pointer_strict;
+    U1 func_strict;
+    U1 strict_mode_g;
+    U1 logic_strict;
+    U1 assert_strict;
+    U1 file_inside;
+    S8 file_index;
+    U1 pending_alloc;
+    U1 pending_alloc_known;
+    S8 pending_alloc_size;
+    S8 pending_alloc_elem_size;
+    U1 pending_result;
+    S8 pending_result_value;
+    S8 pending_result_min;
+    S8 pending_result_max;
+};
+
+struct ip_cache_eff
+{
+    U1 name[MAXSTRLEN + 1];
+    struct vars v;
+};
+
+struct ip_cache_ent
+{
+    U1 used;
+    U1 callee[MAXSTRLEN + 1];
+    S2 nargs;
+    struct int_range args[IP_MAX_CALL_ARGS];
+    U1 *pre;                    /* caller variable table before the call */
+    S8 pre_ind;
+    struct ip_cache_sig sig;
+    S2 neff;
+    struct ip_cache_eff *eff;
+    struct int_range rets[IP_MAX_RETURNS];
+    S2 ret_count;
+    char *capture;              /* captured diagnostics, re-printed on a hit */
+};
+
+static struct ip_cache_ent ip_cache[IP_CACHE_MAX];
+static S2 ip_cache_rr ALIGN = 0;
+S8 ip_cache_hits ALIGN = 0;
+S8 ip_cache_stores ALIGN = 0;
+
+// all globals which can change between two call sites and influence the
+// sandbox result. Everything else the sandbox reads is either reset inside
+// the sandbox or constant for the whole run.
+static void ip_cache_sig_fill (struct ip_cache_sig *s)
+{
+    s->pointer_strict = pointer_strict;
+    s->func_strict = func_strict;
+    s->strict_mode_g = strict_mode;
+    s->logic_strict = flow_logic_strict;
+    s->assert_strict = flow_assert_strict;
+    s->file_inside = file_inside;
+    s->file_index = file_index;
+    s->pending_alloc = pending_alloc;
+    s->pending_alloc_known = pending_alloc_known;
+    s->pending_alloc_size = pending_alloc_size;
+    s->pending_alloc_elem_size = pending_alloc_elem_size;
+    s->pending_result = pending_result;
+    s->pending_result_value = pending_result_value;
+    s->pending_result_min = pending_result_min;
+    s->pending_result_max = pending_result_max;
+}
+
+static S2 ip_cache_sig_equal (struct ip_cache_sig *a, struct ip_cache_sig *b)
+{
+    return (a->pointer_strict == b->pointer_strict &&
+            a->func_strict == b->func_strict &&
+            a->strict_mode_g == b->strict_mode_g &&
+            a->logic_strict == b->logic_strict &&
+            a->assert_strict == b->assert_strict &&
+            a->file_inside == b->file_inside &&
+            a->file_index == b->file_index &&
+            a->pending_alloc == b->pending_alloc &&
+            a->pending_alloc_known == b->pending_alloc_known &&
+            a->pending_alloc_size == b->pending_alloc_size &&
+            a->pending_alloc_elem_size == b->pending_alloc_elem_size &&
+            a->pending_result == b->pending_result &&
+            a->pending_result_value == b->pending_result_value &&
+            a->pending_result_min == b->pending_result_min &&
+            a->pending_result_max == b->pending_result_max);
+}
+
+static void ip_cache_free_ent (struct ip_cache_ent *e)
+{
+    if (e->pre != NULL)
+    {
+        free (e->pre);
+    }
+    if (e->eff != NULL)
+    {
+        free (e->eff);
+    }
+    if (e->capture != NULL)
+    {
+        free (e->capture);
+    }
+    memset (e, 0, sizeof (*e));
+}
+
+void ip_cache_free_all (void)
+{
+    S2 i;
+
+    for (i = 0; i < IP_CACHE_MAX; i++)
+    {
+        ip_cache_free_ent (&ip_cache[i]);
+    }
+    ip_cache_rr = 0;
+}
+
+static struct ip_cache_ent *ip_cache_slot (void)
+{
+    S2 i;
+
+    for (i = 0; i < IP_CACHE_MAX; i++)
+    {
+        if (ip_cache[i].used == 0)
+        {
+            return (&ip_cache[i]);
+        }
+    }
+    // table full: evict the oldest ring entry
+    {
+        struct ip_cache_ent *e = &ip_cache[ip_cache_rr % IP_CACHE_MAX];
+
+        ip_cache_rr = (ip_cache_rr + 1) % IP_CACHE_MAX;
+        ip_cache_free_ent (e);
+        return (e);
+    }
+}
+
+static struct ip_cache_ent *ip_cache_find (U1 *callee, S2 nargs,
+                                           struct int_range *args,
+                                           struct vars *table, S8 table_ind,
+                                           struct ip_cache_sig *sig)
+{
+    S2 i;
+    S2 k;
+
+    for (i = 0; i < IP_CACHE_MAX; i++)
+    {
+        struct ip_cache_ent *e = &ip_cache[i];
+
+        if (e->used == 0)
+        {
+            continue;
+        }
+        if (strcmp ((const char *) e->callee, (const char *) callee) != 0)
+        {
+            continue;
+        }
+        if (e->nargs != nargs)
+        {
+            continue;
+        }
+        if (!ip_cache_sig_equal (&e->sig, sig))
+        {
+            continue;
+        }
+        if (e->pre_ind != table_ind)
+        {
+            continue;
+        }
+        if (table_ind >= 0 &&
+            memcmp (e->pre, table,
+                    (size_t) (table_ind + 1) * sizeof (struct vars)) != 0)
+        {
+            // sticky per-variable flags (pointer_set and friends) make a
+            // byte-identical restore rare; a miss is always safe
+            continue;
+        }
+        for (k = 0; k < nargs; k++)
+        {
+            if (e->args[k].known != args[k].known ||
+                e->args[k].lo != args[k].lo ||
+                e->args[k].hi != args[k].hi)
+            {
+                break;
+            }
+        }
+        if (k == nargs)
+        {
+            return (e);
+        }
+    }
+    return (NULL);
+}
+
 // execute the body of "callee" with the actual argument ranges. Returns 1 if
 // the callee was analysed. The caller's state is fully restored; only the
 // computed effects on caller variables and the return value ranges survive.
@@ -11020,8 +11506,17 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
     int saved_stdout;
     char *capture = NULL;
     U1 nested;
+    U1 top_level;
+    U1 ran_full = 1;
+    U1 *cache_pre = NULL;
+    S8 cache_pre_ind = -1;
+    struct ip_cache_eff *eff_arr = NULL;
+    S2 eff_n = 0;
+    struct ip_cache_sig csig;
 
     (void) line;
+
+    top_level = (ip_sandbox_depth == 0) ? 1 : 0;
 
     if (ip_enabled == 0 || ip_budget <= 0)
     {
@@ -11072,6 +11567,54 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
             argr[i] = range_of_var (a);
         }
         nargs_used++;
+    }
+
+    // Infer-style summary reuse: an identical call (same callee, argument
+    // ranges, caller variable table and mode flags) re-applies the cached
+    // effects instead of re-running the sandbox. The replay attributes the
+    // cached diagnostics exactly like a fresh walk would: at the current
+    // call site, nested-flagged when this call happens inside another
+    // sandbox walk.
+    ip_cache_sig_fill (&csig);
+    if (ip_cache_enabled == 1)
+    {
+        struct ip_cache_ent *hit = ip_cache_find (callee_name, nargs_used,
+                                                  argr, vars, vars_ind, &csig);
+
+        if (hit != NULL)
+        {
+            ip_cache_hits++;
+            for (i = 0; i < hit->neff; i++)
+            {
+                S8 ci = ip_find_var_in (vars, vars_ind, hit->eff[i].name);
+
+                if (ci >= 0)
+                {
+                    vars[ci] = hit->eff[i].v;
+                    if (ci < IP_MAX_EFFECTS)
+                    {
+                        ip_effect_mark[ci] = 1;
+                    }
+                }
+            }
+            for (i = 0; i < hit->ret_count && i < IP_MAX_RETURNS; i++)
+            {
+                ip_push_range (hit->rets[i]);
+            }
+            if (hit->capture != NULL)
+            {
+                char *copy = (char *) strdup (hit->capture);
+
+                if (copy != NULL)
+                {
+                    ip_report_capture (copy, callee_name,
+                                       function_name_current,
+                                       (ip_sandbox_depth > 0) ? 1 : 0);
+                    free (copy);
+                }
+            }
+            return (1);
+        }
     }
 
     sandbox = (struct vars *) malloc ((size_t) MAXVARS * sizeof (struct vars));
@@ -11191,6 +11734,23 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
     flow_frame_ind = -1;
     label_states = NULL;
     label_states_ind = -1;
+
+    // snapshot the caller variable table and allocate the effect list for a
+    // possible cache store (top-level calls only; a failure just disables
+    // caching for this call)
+    if (top_level == 1)
+    {
+        cache_pre = (U1 *) malloc ((size_t) (saved_vars_ind + 1) *
+                                   sizeof (struct vars));
+        if (cache_pre != NULL)
+        {
+            memcpy (cache_pre, saved_vars,
+                    (size_t) (saved_vars_ind + 1) * sizeof (struct vars));
+            cache_pre_ind = saved_vars_ind;
+            eff_arr = (struct ip_cache_eff *) calloc ((size_t) (saved_vars_ind + 1),
+                                                      sizeof (struct ip_cache_eff));
+        }
+    }
 
     // sandbox variable table
     for (i = 0; i <= saved_vars_ind; i++)
@@ -11316,6 +11876,7 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
     {
         if (ip_budget <= 0)
         {
+            ran_full = 0;
             break;
         }
         ip_budget--;
@@ -11396,6 +11957,16 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
         ci = ip_find_var_in (saved_vars, saved_vars_ind, vars[i].name);
         if (ci >= 0)
         {
+            // record the variables whose state the callee changed, so an
+            // identical later call can re-apply the effects from the cache
+            if (eff_arr != NULL && eff_n < saved_vars_ind + 1 &&
+                memcmp (&saved_vars[ci], &vars[i], sizeof (struct vars)) != 0)
+            {
+                strcpy ((char *) eff_arr[eff_n].name,
+                        (const char *) vars[i].name);
+                eff_arr[eff_n].v = vars[i];
+                eff_n++;
+            }
             saved_vars[ci] = vars[i];
             if (ci < IP_MAX_EFFECTS)
             {
@@ -11486,9 +12057,40 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
     if (capture != NULL)
     {
         ip_report_capture (capture, callee_name, saved_funcname, nested);
-        free (capture);
     }
 
+    // store the summary for identical later calls (top level, full run
+    // only). This must happen before "capture" is freed: the entry keeps
+    // its own copy and re-prints it on a cache hit.
+    if (ip_cache_enabled == 1 && top_level == 1 && ran_full == 1 &&
+        cache_pre != NULL && eff_arr != NULL)
+    {
+        struct ip_cache_ent *e = ip_cache_slot ();
+
+        e->used = 1;
+        strcpy ((char *) e->callee, (const char *) callee_name);
+        e->nargs = nargs_used;
+        memcpy (e->args, argr, (size_t) nargs_used * sizeof (struct int_range));
+        e->pre = cache_pre;
+        e->pre_ind = cache_pre_ind;
+        e->sig = csig;
+        e->neff = eff_n;
+        e->eff = eff_arr;
+        memcpy (e->rets, summary,
+                (size_t) summary_count * sizeof (struct int_range));
+        e->ret_count = summary_count;
+        if (capture != NULL)
+        {
+            e->capture = strdup (capture);
+        }
+        eff_arr = NULL;
+        cache_pre = NULL;
+        ip_cache_stores++;
+    }
+
+    free (capture);
+    free (eff_arr);
+    free (cache_pre);
     free (removed);
     free (written);
     free (s_safety_tokens);
@@ -11568,6 +12170,7 @@ int main (int ac, char *av[])
             printf ("                         report an exhausted bound (fatal = FAIL)\n");
             printf ("  --trace                print counterexample traces\n");
             printf ("  --sarif                write <program>.sarif\n");
+            printf ("  --no-ip-cache          disable function-summary reuse\n");
             printf ("  --unknown-exit=N       CI exit code for UNKNOWN VCs (0 = ignore)\n");
             cleanup ();
             exit (0);
@@ -11587,6 +12190,15 @@ int main (int ac, char *av[])
         if (strcmp (av[ai], "--sarif") == 0)
         {
             linter_bmc_cfg.sarif = 1;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "--no-ip-cache") == 0)
+        {
+            // disable Infer-style summary reuse; every call re-runs the
+            // sandbox walk. The diagnostics must be identical to a cached
+            // run, which is exactly what the regression test checks.
+            ip_cache_enabled = 0;
             ai++;
             continue;
         }

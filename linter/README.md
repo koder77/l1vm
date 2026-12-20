@@ -105,10 +105,17 @@ FILE END
   silent.
 
 - `--sarif`  
-  Write `<program>.sarif` with all named VCs, statuses and source locations.
-  Plain interval/logic diagnostics that do not create a named VC are also
-  recorded as `linter.diag.N` results (with `FAIL` status), so a run with
-  `0 named verification condition(s)` still produces a useful report.
+  Write `<program>.sarif` with all findings as named VCs, statuses and source
+  locations. Plain interval/logic diagnostics are promoted to VCs such as
+  `linter.dead_branch.31`; they are no longer separate `linter.diag.N` results.
+  Each result uses a stable `L1VMxxx` `ruleId` and carries `properties.vc`,
+  `confidence` and `reason`.
+
+- `--no-ip-cache`  
+  Disable Infer-style function-summary reuse: every call re-runs the
+  interprocedural sandbox walk instead of re-applying a cached summary.
+  Diagnostics are identical either way (the regression suite diffs both
+  modes); the flag exists for A/B checks and bisecting cache bugs.
 
 - `--unknown-exit=N`  
   Return exit code `N` (0..127) when at least one VC is `UNKNOWN` and no
@@ -266,6 +273,14 @@ A pre-pass collects function bodies and annotations. For known user functions, c
 - Effects on caller-visible variables/globals propagated conservatively
 - Nested calls analyzed recursively (bounded)
 - Recursive calls are not followed; depth/line budgets limit analysis size
+- Infer-style summary reuse: each top-level call caches a summary keyed by
+  callee, argument ranges, the full caller variable table and the mode
+  signature. An identical later call re-applies the cached effects on caller
+  variables, pushes the cached return ranges and re-emits the captured callee
+  diagnostics at the new call site instead of re-walking the body. The
+  comparison is byte-exact, so any doubt (a sticky variable flag, a changed
+  argument range, a different mode) is a safe miss and the body is re-walked.
+  `--no-ip-cache` disables reuse entirely.
 
 ### 6. Optional Z3 bounded model checking (`HAVE_Z3`)
 
@@ -284,6 +299,25 @@ When built with Z3, an additional path-sensitive solver pass can prove/find:
   misaligned byte offsets (named `bounds.neg` / `bounds.range` /
   `bounds.align` VCs, see below)
 - Shared-state and data-race hazards between threads
+
+CBMC-style path constraints can be written directly as statements:
+
+```l1com
+(assume (x 0 >))     ; the condition holds from this point on
+(assert (y 0 !=))    ; the condition must hold at this program point
+(nondet n :=)        ; n receives an unconstrained value of its type
+```
+
+Bare `(assume ...)` / `(assert ...)` lines are opaque to the interval pass
+and are turned into Z3 path constraints by the solver, exactly like the
+`// (assume ...)` / `// (assert ...)` comment annotations: a contradicting
+assumption is reported ("assumption can never hold") and prunes the
+infeasible path, an assertion that contradicts the path constraint is
+reported ("assertion is always false"), and a satisfiable assumption
+extends the constraint for every following check — including `(nondet ...)`
+inputs, so an assumption over a nondet can make a later division provably
+unsafe. The interval pass does not model constraints; it keeps reporting
+its own concrete findings independently.
 
 The solver keeps exact 64-bit bitvector constraints (relations) over every
 integer type and IEEE floating-point constraints over `double`, so it can
@@ -443,12 +477,15 @@ threading examples (`thread/pthread*.l1com`, `thread/hello-sched*.l1com`,
 
 ### Named verification conditions
 
-Each solver finding is a named VC, for example
-`main.unwinding.12#2` (function, kind, source line, unrolling index), with a
+Every finding — solver VC or plain interval/logic diagnostic — is a named VC,
+for example `main.unwinding.12#2` (function, kind, source line, unrolling
+index) or `linter.dead_branch.31` (interval pass). Plain diagnostics keep their
+original console format, but they now share the VC table with solver findings,
+so the `-bmc` summary and SARIF report cover all findings. Each VC has a
 status:
 
 - `PASS`: property proven under the path constraint
-- `FAIL`: a concrete counterexample exists
+- `FAIL`: a concrete counterexample exists (or a definite linter bug was found)
 - `UNKNOWN`: the bound was exhausted or Z3 returned `unknown`
 
 With `-bmc` a summary line is printed:
@@ -457,10 +494,60 @@ With `-bmc` a summary line is printed:
 bmc: 3 named verification condition(s): 1 PASS, 1 FAIL, 1 UNKNOWN (k=8)
 ```
 
-`--sarif` writes the same VCs to `<program>.sarif` (SARIF 2.1.0), including
-`locations`, `properties.status`, `properties.bound` and counterexample
-`codeFlows` when `--trace` is active; the `codeFlows` entries carry the
-same concrete assignments the `--trace` output prints.
+#### Linter rule catalog
+
+SARIF result `ruleId` values are stable catalog IDs; the VC instance name is
+in `properties.vc`:
+
+| ID | Name | Finding |
+| --- | --- | --- |
+| `L1VM001` | `UNINIT_READ` | variable read before initialization |
+| `L1VM002` | `DEAD_BRANCH` | constant condition / dead branch |
+| `L1VM003` | `UNREACHABLE_CODE` | unreachable line |
+| `L1VM004` | `STRICT_CALL` | strict function call or return contract |
+| `L1VM005` | `DIV_ZERO` | division by zero |
+| `L1VM006` | `BOUNDS` | memory bounds or alignment |
+| `L1VM007` | `DATA_RACE` | thread/shared-state race |
+| `L1VM008` | `PRECONDITION` | precondition / assume obligation |
+| `L1VM009` | `POSTCONDITION` | postcondition / return obligation |
+| `L1VM010` | `ASSERTION` | assertion obligation |
+| `L1VM011` | `UNWIND` | loop unwinding bound |
+| `L1VM012` | `SHIFT` | shift amount out of range |
+| `L1VM013` | `CONST_WRITE` | assignment to a constant |
+| `L1VM014` | `ADDRESS` | pointer/address use |
+| `L1VM015` | `STACK` | stack depth mismatch |
+| `L1VM016` | `DUP_DECL` | variable declared more than once |
+| `L1VM099` | `OTHER` | unclassified diagnostic |
+
+`--sarif` writes the VCs to `<program>.sarif` (SARIF 2.1.0). `rules[]`
+contains only the IDs used in the run, with `name`, `shortDescription`,
+`defaultConfiguration.level`, `helpUri` and `tags`. A result looks like:
+
+```json
+{"ruleId": "L1VM002",
+ "level": "error",
+ "message": {"text": "linter error: logical bug: condition is always false!"},
+ "locations": [...],
+ "properties": {"vc": "linter.dead_branch.31", "status": "FAIL",
+                "function": "", "confidence": "high", "reason": "interval",
+                "bound": -1}}
+```
+
+`confidence` is `high` for solver proofs and definite interval/logic findings,
+`medium` for strict/heuristic/bounds checks and `low` for unmodelled or
+`UNKNOWN` results. `reason` says how the finding was proved:
+
+- `z3-proof`: proved by a Z3 query (div0, shifts, dead branches/loops,
+  assertions, symbolic bounds, contracts, unwinding)
+- `interval`: proved by the fast interval/logic pass
+- `structural`: deterministic structural rules without a solver query
+  (data races, concrete bounds, unsafe-region audits, duplicate declarations)
+- `strict-call` / `contract`: strict-call or contract checks
+- `heuristic`: conservative heuristic check
+- `unmodelled`: `UNKNOWN` result — the property could not be proved
+
+`codeFlows` are included when `--trace` is active; they carry the same
+concrete assignments the `--trace` output prints.
 
 ## Linter directives / comments
 

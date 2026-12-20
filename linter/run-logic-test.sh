@@ -67,11 +67,35 @@ if [ "$(grep -cF 'linter error:' <<< "$bang_output")" -ne 1 ]; then
     failed=1
 fi
 
+# Infer-style summary reuse: the same pure call from an identical state is
+# answered with the identical diagnostic at both call sites (the second from
+# the summary cache, which re-emits the captured callee diagnostic), and
+# --no-ip-cache must produce byte-identical output.
+cache="$here/ip-cache.l1com"
+cache_output="$("$linter" "$cache" 2>&1)"
+cache_status=$?
+rm -f "$cache.l1lint"
+if [ "$(grep -cF "interprocedural: in function 'cache_probe' called from 'main': division by zero" <<< "$cache_output")" -ne 2 ]; then
+    echo "error: cache fixture must report the callee diagnostic at both call sites" >&2
+    failed=1
+fi
+nocache_output="$("$linter" --no-ip-cache "$cache" 2>&1)"
+if [ "$cache_output" != "$nocache_output" ]; then
+    echo "error: cached and --no-ip-cache runs of the cache fixture differ" >&2
+    failed=1
+fi
+if [ "$cache_status" -ne 1 ]; then
+    echo "error: cache fixture should return 1 (got $cache_status)" >&2
+    failed=1
+fi
+
 if [ "$failed" -ne 0 ]; then
     echo "--- linter output ---" >&2
     echo "$output" >&2
     echo "--- bang fixture output ---" >&2
     echo "$bang_output" >&2
+    echo "--- cache fixture output ---" >&2
+    echo "$cache_output" >&2
     exit 1
 fi
 
