@@ -1,0 +1,56 @@
+// Regression fixture: "double" type modelling in the Z3 solver.
+//
+// "double" variables are modelled as IEEE 754 fp64 values: literals with
+// a fractional part become fp numerals, fp arithmetic uses round-to-
+// nearest-even, and a floating division by zero yields an infinity or a
+// NaN instead of a hard error.  The first helper also pins down that a
+// modelled double declaration keeps the path precise, so an integer
+// division-by-zero condition further down the same function is still
+// proven; while the double was unmodelled the path degraded to UNKNOWN
+// and the integer bug went unreported.  Variable names are unique per
+// helper because the interval pass treats declarations as one file-wide
+// namespace.  The divisions sit between the linter's disable and enable
+// directives so that only the solver, not the interval pass, reports
+// them.
+(main func)
+    (set const-int64 1 zero 0)
+    (255 zero 0 0 intr0)
+(funcend)
+
+// a modelled double declaration keeps the path precise, so the integer
+// divisor declared zero below is still proven infeasible.
+// EXPECT: solver: division by zero on every feasible path!
+(bmc_double_precise func)
+    (set double 1 dp_d 2.0)
+    (set int64 1 dp_x 7)
+    (set int64 1 dp_y 0)
+// lint-off
+    (dp_x dp_y / dp_x :=)
+// lint-on
+    (dp_x stpush)
+    (return)
+(funcend)
+
+// a floating division by zero is defined by IEEE 754 (infinity or NaN),
+// so no division-by-zero condition may be reported here.
+(bmc_double_div0_silent func)
+    (set double 1 ds_q 1.0)
+    (set double 1 ds_z 0.0)
+// lint-off
+    (ds_q ds_z / ds_q :=)
+// lint-on
+    (ds_q stpush)
+    (return)
+(funcend)
+
+// an uninitialised double is a fresh fp64 input; dividing by it never
+// produces a hard error either.
+(bmc_double_fresh func)
+    (set double 1 df_w)
+    (set double 1 df_q 1.0)
+// lint-off
+    (df_q df_w / df_q :=)
+// lint-on
+    (df_q stpush)
+    (return)
+(funcend)

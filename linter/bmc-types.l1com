@@ -1,0 +1,79 @@
+// Regression fixture: variable type modelling in the Z3 solver.
+//
+// The solver models every integer variable type (byte, int16, int32,
+// int64, bool) as a 64-bit value; fresh inputs of a typed variable carry
+// the type's value range as a path constraint, mirroring the linter's
+// type domains.  Each helper below drives one outcome which is only
+// provable while the operand type is modelled: a divisor declared as
+// zero (or false) makes the division infeasible on every path, so the
+// solver must report the division-by-zero condition.  The last helper
+// shows that a typed divisor declared non-zero stays silent.  Variable
+// names are unique per helper because the interval pass treats
+// declarations as one file-wide namespace.  The divisions sit between
+// the linter's disable and enable directives so that only the solver,
+// not the interval pass, reports them.
+(main func)
+    (set const-int64 1 zero 0)
+    (255 zero 0 0 intr0)
+(funcend)
+
+// byte divisor declared zero: the division is infeasible on every path.
+// EXPECT: solver: division by zero on every feasible path!
+(bmc_types_byte func)
+    (set int64 1 tb_x 7)
+    (set byte 1 tb_y 0)
+// lint-off
+    (tb_x tb_y / tb_x :=)
+// lint-on
+    (tb_x stpush)
+    (return)
+(funcend)
+
+// int16 divisor declared zero: only a modelled int16 type proves it.
+// EXPECT: solver: division by zero on every feasible path!
+(bmc_types_word func)
+    (set int64 1 tw_x 7)
+    (set int16 1 tw_y 0)
+// lint-off
+    (tw_x tw_y / tw_x :=)
+// lint-on
+    (tw_x stpush)
+    (return)
+(funcend)
+
+// int32 divisor declared zero: only a modelled int32 type proves it.
+// EXPECT: solver: division by zero on every feasible path!
+(bmc_types_dword func)
+    (set int64 1 td_x 7)
+    (set int32 1 td_y 0)
+// lint-off
+    (td_x td_y / td_x :=)
+// lint-on
+    (td_x stpush)
+    (return)
+(funcend)
+
+// bool value false is the integer zero; a modelled bool type proves the
+// division infeasible as well.
+// EXPECT: solver: division by zero on every feasible path!
+(bmc_types_bool func)
+    (set int64 1 tf_x 7)
+    (set bool 1 tf_flag false)
+// lint-off
+    (tf_x tf_flag / tf_x :=)
+// lint-on
+    (tf_x stpush)
+    (return)
+(funcend)
+
+// A typed divisor declared non-zero: no division-by-zero condition may
+// be reported here (the solver proves the divisor non-zero silently).
+(bmc_types_safe func)
+    (set int64 1 ts_x 7)
+    (set byte 1 ts_y 3)
+// lint-off
+    (ts_x ts_y / ts_x :=)
+// lint-on
+    (ts_x stpush)
+    (return)
+(funcend)

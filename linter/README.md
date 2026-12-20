@@ -282,7 +282,35 @@ When built with Z3, an additional path-sensitive solver pass can prove/find:
   `bounds.align` VCs, see below)
 - Shared-state and data-race hazards between threads
 
-The solver keeps exact 64-bit bitvector constraints (relations), so it can catch cases interval analysis cannot.
+The solver keeps exact 64-bit bitvector constraints (relations) over every
+integer type and IEEE floating-point constraints over `double`, so it can
+catch cases interval analysis cannot.
+
+### Variable type modelling
+
+Every variable type is modelled, so a type declaration never degrades a
+proof:
+
+- `byte`, `int16`, `int32`, `int64` and `bool` are modelled as 64-bit
+  bitvectors. Fresh inputs of a typed variable carry the type's value
+  range as a path constraint — `byte` is `0..255`, `int16` is
+  `-32768..32767`, `int32` is `-2^31..2^31-1`, `bool` is `0..1`,
+  `int64` spans the full `bv64` domain — mirroring the interval pass's
+  type domains.
+- `double` variables are modelled as IEEE 754 `fp64` values: literals
+  with a fractional part become fp numerals, `+ - * /` round to nearest
+  (ties to even), comparisons follow IEEE semantics (NaN is unordered),
+  and division by zero yields an infinity or a NaN, so it is never
+  reported as a hard error.
+- `true`/`false` evaluate to `1`/`0` (the compiler only accepts them as
+  values of `bool` variables).
+- Storing an integer value into a `double` variable converts with C
+  semantics (round to nearest, ties to even). Mixed fp/integer
+  operations have no defined model and degrade the path to imprecise
+  instead of guessing a conversion; storing a floating value into an
+  integer variable is likewise left unmodelled.
+- `string` arrays stay unmodelled (element values unknown), so the
+  bounds VCs below remain the governing checks for them.
 
 ### Contracts and unsafe regions
 
@@ -452,21 +480,27 @@ Common directives:
 - `-strict` is recommended for CI / stronger safety checks.
 - Some checks are conservative by design (they may report “may be …” or become unknown when control-flow/calls lose precision).
 - All diagnostics include the source filename and line number, followed by the source context.
-- Solver internals: this Z3 build (non-RC context) frees models and solvers
-  whose reference count drops while internal solver caches still point at
-  them, so manual `Z3_model_dec_ref`/`Z3_solver_dec_ref` calls cause
-  use-after-free. The `--trace` path therefore runs every query on a fresh
-  solver and never releases Z3 objects by hand; keep it that way.
+- Solver internals: Z3 solver (and model/func_interp) objects are
+  reference-counted by the caller. The main solver and each per-query trace
+  solver must be kept alive with `Z3_solver_inc_ref`/`Z3_solver_dec_ref`;
+  without `inc_ref` Z3 may free a solver internally while it is still in use
+  (which can corrupt other live solvers and crash on the next
+  `Z3_solver_push`/`check`). The `--trace` path runs every witness query on a
+  fresh solver and releases it after the query.
 
 ### Regression tests
 
 ```bash
 CC=gcc bash make.sh
 bash run-solver-test.sh   # existing solver findings (must stay byte-identical)
-bash run-logic-test.sh    # logical bug findings
+bash run-logic-test.sh    # logical bug findings, "!"-form calls and
+                          # per-function "~" thread-local declarations
 bash run-bmc-test.sh      # named VCs, unwinding, SARIF, exit codes,
                           # FILE: marker source attribution, contract VCs,
                           # unsafe region audits, memory bounds VCs
-                          # (neg/range/align), --trace witnesses, and thread
-                          # data-race VCs incl. callee races and --depth
+                          # (neg/range/align), --trace witnesses, thread
+                          # data-race VCs incl. callee races and --depth,
+                          # variable type modelling (byte/int16/int32/bool
+                          # div0 proofs, double precision and IEEE
+                          # division-by-zero silence)
 ```

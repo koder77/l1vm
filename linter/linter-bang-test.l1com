@@ -1,0 +1,43 @@
+// Regression fixture: "!"-form call syntax, "!"-form exit call and
+// per-function "~" thread-local declarations.
+//
+// - "(var :func !)" and "(:func !)" are void calls: they parse without
+//   an stpop (the old "(args func stpop)" form is the only one that
+//   requires a same-line stpop).
+// - "(zero :exit !)" is the "!"-form of the exit interrupt: it counts as
+//   the program's exit call and the bounds-toggle/unsafe-end tail markers
+//   after it are not unreachable code.
+// - "~" variables are function-local thread locals ("#var ~ func"): the
+//   same "~" name may be declared once per function, but twice inside one
+//   function is still a duplicate-declaration error (the z~ case below).
+
+(bang func)
+    (set int64 1 a 7)
+    (a :bang_print !)
+    (:bang_note !)
+(funcend)
+
+(tl1 func)
+    #var ~ tl1
+    (set int64 1 y~ 1)
+    (y~ :bang_print !)
+(funcend)
+
+(tl2 func)
+    #var ~ tl2
+    (set int64 1 y~ 2)
+    (y~ :bang_print !)
+(funcend)
+
+(tl3 func)
+    #var ~ tl3
+    (set int64 1 z~ 1)
+    (set int64 1 z~ 2)
+(funcend)
+
+(main func)
+    (set int64 1 zero 0)
+    (zero :exit !)
+    (:memory_bounds_on !)
+    (unsafe-end)
+(funcend)

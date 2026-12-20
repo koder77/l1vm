@@ -68,6 +68,12 @@ void linter_bmc_config_reset (void)
 #include <string.h>
 #include <ctype.h>
 
+/* linter-main.c defines the bool variable type; keep the value in sync
+ * (global.h maps "string" to BYTE, getvartype("bool") returns BOOL). */
+#ifndef BOOL
+#define BOOL 13
+#endif
+
 /* helpers and state of the main linter */
 extern S8 linter_warnings;
 extern S2 linenum;
@@ -79,6 +85,7 @@ extern S2 tokenize_line (U1 *line, U1 tokens[][MAXSTRLEN + 1], S2 max_tokens);
 extern S2 find_close_paren (S2 nt, U1 tokens[][MAXSTRLEN + 1], S2 open);
 extern S2 find_open_paren (S2 nt, U1 tokens[][MAXSTRLEN + 1], S2 close);
 extern U1 is_number_token (U1 *tok);
+extern U1 is_float_token (U1 *tok);
 extern U1 is_ident_start (U1 c);
 extern U1 is_ident_char (U1 c);
 extern U1 is_operator_suffix (U1 c);
@@ -207,6 +214,8 @@ struct sv_ctx
     Z3_context z3;
     Z3_solver solver;
     Z3_sort bv64;
+    Z3_sort fp64;                 /* IEEE 754 double for "double" variables */
+    Z3_ast rne;                   /* rounding mode: nearest, ties to even */
     S8 queries;
     S8 steps;
     S8 env_slots;
@@ -231,6 +240,7 @@ struct sv_val
 {
     Z3_ast ast;
     U1 is_bool;
+    U1 is_fp;                     /* 1 = fp64 value, 0 = bv64 (or bool) */
     U1 ok;
 };
 
@@ -247,6 +257,15 @@ struct lv_trace_step
 {
     U1 text[LV_VC_TRACE_TEXT];
 };
+
+/* forward declarations: the div/shift checks inside sv_apply_bin report and
+ * capture witness traces long before these helpers are defined below. */
+static void sv_report_steps (struct sv_ctx *c, U1 kind, const char *short_name,
+                             const char *msg, struct lv_trace_step *steps,
+                             S2 nsteps);
+static S2 sv_struct_trace (struct sv_ctx *c, struct sv_part *p,
+                           struct sv_env *e, struct lv_trace_step *steps,
+                           S2 max);
 
 struct lv_vc
 {
@@ -607,6 +626,12 @@ static Z3_ast sv_to_bool (struct sv_ctx *c, struct sv_val v)
     {
         return v.ast;
     }
+    if (v.is_fp == 1)
+    {
+        /* IEEE truth: zero (and -0) are false, everything else including
+         * NaN is true. */
+        return Z3_mk_not (c->z3, Z3_mk_fpa_is_zero (c->z3, v.ast));
+    }
     return Z3_mk_not (c->z3, Z3_mk_eq (c->z3, v.ast, sv_num (c, 0)));
 }
 
@@ -616,11 +641,46 @@ static Z3_ast sv_to_bv (struct sv_ctx *c, struct sv_val v)
     {
         return NULL;
     }
+    if (v.is_fp == 1)
+    {
+        /* Floating values have no lossless bit-vector image in the model;
+         * callers treat NULL as "not modelled in this domain". */
+        return NULL;
+    }
     if (v.is_bool == 0)
     {
         return v.ast;
     }
     return Z3_mk_ite (c->z3, v.ast, sv_num (c, 1), sv_num (c, 0));
+}
+
+/* Store an evaluated value into variable vi. "double" variables hold fp64
+ * values; integer values are converted with C semantics (round to nearest,
+ * ties to even). A floating value stored into an integer variable has no
+ * modelled image, so NULL tells the caller to fall back to a fresh input. */
+static Z3_ast sv_store_val (struct sv_ctx *c, struct sv_part *p, S2 vi,
+                            struct sv_val v)
+{
+    Z3_ast bv;
+
+    if (v.ok == 0 || v.ast == NULL)
+    {
+        return NULL;
+    }
+    if (p->vars[vi].type == DOUBLEFLOAT)
+    {
+        if (v.is_fp == 1)
+        {
+            return (v.ast);
+        }
+        bv = sv_to_bv (c, v);
+        if (bv == NULL)
+        {
+            return NULL;
+        }
+        return Z3_mk_fpa_to_fp_signed (c->z3, c->rne, bv, c->fp64);
+    }
+    return sv_to_bv (c, v);
 }
 
 /* result: 1 = satisfiable, 0 = unsatisfiable, -1 = unknown/budget.
@@ -701,7 +761,12 @@ static S2 sv_add_var (struct sv_part *p, U1 *name, U1 type, U1 is_const)
     p->vars[p->nvars].name[MAXSTRLEN] = '\0';
     p->vars[p->nvars].type = type;
     p->vars[p->nvars].is_const = is_const;
-    p->vars[p->nvars].modeled = (U1) (type == QUADWORD);
+    /* Integer types are modelled as bv64 values; their type range is
+     * asserted on fresh inputs (sv_fresh_var), mirroring type_range().
+     * "double" variables are modelled as IEEE 754 fp64 values. */
+    p->vars[p->nvars].modeled = (U1) (type == BYTE || type == WORD ||
+                                      type == DOUBLEWORD || type == QUADWORD ||
+                                      type == BOOL || type == DOUBLEFLOAT);
     p->vars[p->nvars].is_array = 0;
     p->vars[p->nvars].arr_count = 0;
     p->vars[p->nvars].elem_size = 0;
@@ -716,6 +781,64 @@ static Z3_ast sv_fresh (struct sv_ctx *c, struct sv_part *p, U1 *name)
     snprintf (buf, sizeof (buf), "%s@%s!%lld", (const char *) name,
               (const char *) p->name, (long long) c->fresh);
     return Z3_mk_fresh_const (c->z3, buf, c->bv64);
+}
+
+/* Type-aware fresh input: integer variable types carry their value domain
+ * as a path constraint, mirroring the linter's type_range() so the solver
+ * and the interval pass agree on which values a variable can hold.
+ * "double" variables become unconstrained fp64 inputs.
+ * QUADWORD (and unknown types) stay in the full bv64 domain. */
+static Z3_ast sv_fresh_var (struct sv_ctx *c, struct sv_part *p,
+                            struct sv_env *e, S2 vi)
+{
+    Z3_ast range = NULL;
+    Z3_ast x;
+    Z3_ast lo;
+    Z3_ast hi;
+
+    if (p->vars[vi].type == DOUBLEFLOAT)
+    {
+        char buf[MAXSTRLEN + 64];
+
+        c->fresh++;
+        snprintf (buf, sizeof (buf), "%s@%s!%lld",
+                  (const char *) p->vars[vi].name, (const char *) p->name,
+                  (long long) c->fresh);
+        return Z3_mk_fresh_const (c->z3, buf, c->fp64);
+    }
+    x = sv_fresh (c, p, p->vars[vi].name);
+    switch (p->vars[vi].type)
+    {
+        case BYTE:
+            lo = Z3_mk_bvuge (c->z3, x, sv_num (c, 0));
+            hi = Z3_mk_bvule (c->z3, x, sv_num (c, 255));
+            range = Z3_mk_and (c->z3, 2, (Z3_ast[]) { lo, hi });
+            break;
+        case WORD:
+            lo = Z3_mk_bvsge (c->z3, x, sv_num (c, -32768));
+            hi = Z3_mk_bvsle (c->z3, x, sv_num (c, 32767));
+            range = Z3_mk_and (c->z3, 2, (Z3_ast[]) { lo, hi });
+            break;
+        case DOUBLEWORD:
+            lo = Z3_mk_bvsge (c->z3, x, sv_num (c, -2147483647LL - 1));
+            hi = Z3_mk_bvsle (c->z3, x, sv_num (c, 2147483647LL));
+            range = Z3_mk_and (c->z3, 2, (Z3_ast[]) { lo, hi });
+            break;
+        case BOOL:
+            /* compiler: "boolean variable only can be true or false" */
+            lo = Z3_mk_bvuge (c->z3, x, sv_num (c, 0));
+            hi = Z3_mk_bvule (c->z3, x, sv_num (c, 1));
+            range = Z3_mk_and (c->z3, 2, (Z3_ast[]) { lo, hi });
+            break;
+        default:
+            range = NULL;
+            break;
+    }
+    if (range != NULL)
+    {
+        e->pc = sv_and (c, e->pc, range);
+    }
+    return (x);
 }
 
 static struct sv_env *sv_env_new (struct sv_ctx *c, struct sv_part *p)
@@ -808,7 +931,7 @@ static void sv_env_havoc_all (struct sv_ctx *c, struct sv_part *p,
     {
         if (p->vars[i].modeled == 1 && p->vars[i].is_const == 0)
         {
-            e->v[i] = sv_fresh (c, p, p->vars[i].name);
+            e->v[i] = sv_fresh_var (c, p, e, i);
         }
     }
     if (set_imprecise == 1)
@@ -827,6 +950,7 @@ static struct sv_val sv_val_unknown (void)
 
     v.ast = NULL;
     v.is_bool = 0;
+    v.is_fp = 0;
     v.ok = 0;
     return (v);
 }
@@ -837,6 +961,7 @@ static struct sv_val sv_val_bv (Z3_ast a)
 
     v.ast = a;
     v.is_bool = 0;
+    v.is_fp = 0;
     v.ok = (U1) (a != NULL);
     return (v);
 }
@@ -847,6 +972,18 @@ static struct sv_val sv_val_bool (Z3_ast a)
 
     v.ast = a;
     v.is_bool = 1;
+    v.is_fp = 0;
+    v.ok = (U1) (a != NULL);
+    return (v);
+}
+
+static struct sv_val sv_val_fp (Z3_ast a)
+{
+    struct sv_val v;
+
+    v.ast = a;
+    v.is_bool = 0;
+    v.is_fp = 1;
     v.ok = (U1) (a != NULL);
     return (v);
 }
@@ -906,7 +1043,7 @@ static Z3_ast sv_lookup (struct sv_ctx *c, struct sv_part *p,
     }
     if (e->v[i] == NULL)
     {
-        e->v[i] = sv_fresh (c, p, name);
+        e->v[i] = sv_fresh_var (c, p, e, i);
     }
     return (e->v[i]);
 }
@@ -935,6 +1072,43 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
     {
         return (sv_val_unknown ());
     }
+
+    /* Floating-point dispatch: "double" operands use IEEE 754 fp64
+     * semantics (rounding to nearest, ties to even). A division by zero
+     * yields an infinity or a NaN and is therefore not a hard error.
+     * Mixed fp/bv operations have no defined model here and degrade the
+     * path to imprecise instead of guessing a conversion. */
+    if (l.is_fp == 1 || r.is_fp == 1)
+    {
+        if (l.is_fp == 0 || r.is_fp == 0)
+        {
+            e->precise = 0;
+            return (sv_val_unknown ());
+        }
+        if (strcmp (op, "+") == 0)
+            return (sv_val_fp (Z3_mk_fpa_add (c->z3, c->rne, l.ast, r.ast)));
+        if (strcmp (op, "-") == 0)
+            return (sv_val_fp (Z3_mk_fpa_sub (c->z3, c->rne, l.ast, r.ast)));
+        if (strcmp (op, "*") == 0)
+            return (sv_val_fp (Z3_mk_fpa_mul (c->z3, c->rne, l.ast, r.ast)));
+        if (strcmp (op, "/") == 0)
+            return (sv_val_fp (Z3_mk_fpa_div (c->z3, c->rne, l.ast, r.ast)));
+        if (strcmp (op, "==") == 0)
+            return (sv_val_bool (Z3_mk_fpa_eq (c->z3, l.ast, r.ast)));
+        if (strcmp (op, "!=") == 0)
+            return (sv_val_bool (Z3_mk_not (c->z3, Z3_mk_fpa_eq (c->z3, l.ast, r.ast))));
+        if (strcmp (op, "<") == 0)
+            return (sv_val_bool (Z3_mk_fpa_lt (c->z3, l.ast, r.ast)));
+        if (strcmp (op, "<=") == 0)
+            return (sv_val_bool (Z3_mk_fpa_leq (c->z3, l.ast, r.ast)));
+        if (strcmp (op, ">") == 0)
+            return (sv_val_bool (Z3_mk_fpa_gt (c->z3, l.ast, r.ast)));
+        if (strcmp (op, ">=") == 0)
+            return (sv_val_bool (Z3_mk_fpa_geq (c->z3, l.ast, r.ast)));
+        e->precise = 0;
+        return (sv_val_unknown ());
+    }
+
     if (e->precise == 0)
     {
         forced = 0;
@@ -1010,13 +1184,20 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
             if (sat_nz == 0)
             {
                 U1 msg[128];
+                struct lv_trace_step steps[LV_VC_TRACE_MAX];
+                S2 nsteps = 0;
 
                 snprintf ((char *) msg, sizeof (msg),
                           "%s by zero on every feasible path!",
                           strcmp (op, "%") == 0 ? "modulo" : "division");
-                sv_report (c, LV_VC_DIV0,
-                           strcmp (op, "%") == 0 ? "mod0" : "div0",
-                           (const char *) msg);
+                if (linter_bmc_cfg.trace == 1 || linter_bmc_cfg.sarif == 1)
+                {
+                    nsteps = sv_struct_trace (c, p, e, steps,
+                                              LV_VC_TRACE_MAX);
+                }
+                sv_report_steps (c, LV_VC_DIV0,
+                                 strcmp (op, "%") == 0 ? "mod0" : "div0",
+                                 (const char *) msg, steps, nsteps);
                 e->precise = 0;
             }
             else
@@ -1058,8 +1239,17 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
 
             if (sat_ok == 0)
             {
-                sv_report (c, LV_VC_SHIFT, "shift",
-                           "shift amount is outside [0, 63] on every feasible path!");
+                struct lv_trace_step steps[LV_VC_TRACE_MAX];
+                S2 nsteps = 0;
+
+                if (linter_bmc_cfg.trace == 1 || linter_bmc_cfg.sarif == 1)
+                {
+                    nsteps = sv_struct_trace (c, p, e, steps,
+                                              LV_VC_TRACE_MAX);
+                }
+                sv_report_steps (c, LV_VC_SHIFT, "shift",
+                                 "shift amount is outside [0, 63] on every feasible path!",
+                                 steps, nsteps);
                 e->precise = 0;
             }
             else if (sat_ok != 1 ||
@@ -1168,15 +1358,50 @@ static struct sv_val sv_eval (struct sv_ctx *c, struct sv_part *p,
                 }
                 return (sv_val_unknown ());
             }
+            if (is_float_token (toks[start]) == 1)
+            {
+                char *endptr = NULL;
+                double d;
+
+                d = strtod ((const char *) toks[start], &endptr);
+                if (endptr != NULL && *endptr == '\0')
+                {
+                    return (sv_val_fp (Z3_mk_fpa_numeral_double
+                                        (c->z3, d, c->fp64)));
+                }
+                return (sv_val_unknown ());
+            }
             if (is_ident_start (toks[start][0]) == 1)
             {
                 U1 keep = e->precise;
-                Z3_ast a = sv_lookup (c, p, e, toks[start], &e->precise);
+                Z3_ast a;
+
+                if (sv_find_var (p, toks[start]) < 0 &&
+                    sv_is (toks[start], "true") == 1)
+                {
+                    /* bool keyword: the compiler only accepts true/false
+                     * as the value of a boolean variable. */
+                    return (sv_val_bv (sv_num (c, 1)));
+                }
+                if (sv_find_var (p, toks[start]) < 0 &&
+                    sv_is (toks[start], "false") == 1)
+                {
+                    return (sv_val_bv (sv_num (c, 0)));
+                }
+                a = sv_lookup (c, p, e, toks[start], &e->precise);
 
                 if (keep == 1 && e->precise == 0)
                 {
                     /* reading an unmodeled value does not make the path
                      * wrong, but no proof may be based on it. */
+                }
+                {
+                    S2 vi = sv_find_var (p, toks[start]);
+
+                    if (vi >= 0 && p->vars[vi].type == DOUBLEFLOAT)
+                    {
+                        return (sv_val_fp (a));
+                    }
                 }
                 return (sv_val_bv (a));
             }
@@ -1466,7 +1691,7 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
 {
     S2 k;
     const char *num;
-    U1 numbuf[32];
+    U1 numbuf[48];
 
     if (m == NULL || c->vc_part == NULL || c->vc_env == NULL)
     {
@@ -1475,29 +1700,64 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
     for (k = 0; k < c->vc_part->nvars && *nsteps < LV_VC_TRACE_MAX; k++)
     {
         Z3_ast val = NULL;
+        Z3_ast expr = c->vc_env->v[k];
+        U1 fp_var = (U1) (c->vc_part->vars[k].type == DOUBLEFLOAT);
 
-        if (c->vc_part->vars[k].modeled == 0 || c->vc_env->v[k] == NULL)
+        if (c->vc_part->vars[k].modeled == 0 || expr == NULL)
         {
             continue;
         }
-        if (Z3_model_eval (c->z3, m, c->vc_env->v[k], 1, &val) != Z3_L_TRUE)
+        if (fp_var == 1)
+        {
+            /* fp values render through their exact real image. */
+            expr = Z3_mk_fpa_to_real (c->z3, expr);
+        }
+        if (Z3_model_eval (c->z3, m, expr, 1, &val) != Z3_L_TRUE)
         {
             continue;
         }
         num = Z3_get_numeral_string (c->z3, val);
         if (num != NULL)
         {
-            /* Every modelled L1VM scalar is a signed 64-bit word, so
-             * render bit patterns with the top bit set as negative
-             * numbers instead of huge unsigned decimals. */
-            unsigned long long u = strtoull (num, NULL, 10);
-
-            if ((u >> 63) != 0ULL)
+            if (fp_var == 1)
             {
-                snprintf ((char *) numbuf, sizeof (numbuf), "%lld",
-                          (long long) (u - (1ULL << 63)) -
-                          9223372036854775807LL - 1);
-                num = (const char *) numbuf;
+                /* A real numeral is "p" or "p/q"; show the nearest
+                 * double for a readable counterexample step. */
+                char *slash = (char *) strchr ((const char *) num, '/');
+
+                if (slash != NULL)
+                {
+                    double np = strtod ((const char *) num, NULL);
+                    double dp = strtod (slash + 1, NULL);
+
+                    if (dp != 0)
+                    {
+                        snprintf ((char *) numbuf, sizeof (numbuf), "%g",
+                                  np / dp);
+                        num = (const char *) numbuf;
+                    }
+                }
+                else
+                {
+                    snprintf ((char *) numbuf, sizeof (numbuf), "%g",
+                              strtod ((const char *) num, NULL));
+                    num = (const char *) numbuf;
+                }
+            }
+            else
+            {
+                /* Every modelled L1VM scalar is a signed 64-bit word, so
+                 * render bit patterns with the top bit set as negative
+                 * numbers instead of huge unsigned decimals. */
+                unsigned long long u = strtoull (num, NULL, 10);
+
+                if ((u >> 63) != 0ULL)
+                {
+                    snprintf ((char *) numbuf, sizeof (numbuf), "%lld",
+                              (long long) (u - (1ULL << 63)) -
+                              9223372036854775807LL - 1);
+                    num = (const char *) numbuf;
+                }
             }
         }
         snprintf ((char *) steps[*nsteps].text, LV_VC_TRACE_TEXT,
@@ -1508,6 +1768,50 @@ static void vc_trace_capture (struct sv_ctx *c, Z3_model m,
         steps[*nsteps].text[LV_VC_TRACE_TEXT - 1] = 0;
         (*nsteps)++;
     }
+}
+
+/* Capture a witness trace for a structural (sv_report) FAIL such as division
+ * by zero or an out-of-range shift. The finding is already proved from the
+ * path constraints, so this is a best-effort extra query that renders the
+ * modelled variable assignments of one feasible path. It never sets
+ * c->truncated: the FAIL does not depend on this query. Mirrors the vc_check
+ * trace lifecycle (fresh solver per query, nothing released by hand -- see
+ * the note there). Returns the number of steps written. */
+static S2 sv_struct_trace (struct sv_ctx *c, struct sv_part *p,
+                           struct sv_env *e, struct lv_trace_step *steps,
+                           S2 max)
+{
+    Z3_solver ts;
+    Z3_model model = NULL;
+    S2 nsteps = 0;
+    Z3_lbool r;
+    struct sv_part *saved_part = c->vc_part;
+    struct sv_env *saved_env = c->vc_env;
+
+    if (c->queries >= SV_MAX_QUERIES || e == NULL || e->pc == NULL)
+    {
+        return 0;
+    }
+    c->queries++;
+    c->vc_part = p;
+    c->vc_env = e;
+    ts = Z3_mk_solver (c->z3);
+    Z3_solver_inc_ref (c->z3, ts);
+    Z3_solver_assert (c->z3, ts, e->pc);
+    r = Z3_solver_check (c->z3, ts);
+    if (r == Z3_L_TRUE)
+    {
+        model = Z3_solver_get_model (c->z3, ts);
+        vc_trace_capture (c, model, steps, &nsteps);
+    }
+    Z3_solver_dec_ref (c->z3, ts);
+    c->vc_part = saved_part;
+    c->vc_env = saved_env;
+    if (nsteps > max)
+    {
+        nsteps = max;
+    }
+    return nsteps;
 }
 
 /* Check "prop must hold under pc". SAT means a counterexample exists.
@@ -1544,17 +1848,14 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
             Z3_solver ts;
 
             c->queries++;
-            /* Trace queries run on a dedicated solver per query, and no
-             * object is released by hand: this Z3 build (non-RC context)
-             * frees models and solvers whose reference count drops to
-             * zero even while internal solver caches still point at them,
-             * so Z3_model_dec_ref/Z3_solver_dec_ref here caused use-after-
-             * free (segfault on the next assert, "corrupted double-linked
-             * list" on the next mk_solver). Everything stays owned by the
-             * context until Z3_del_context; trace mode is opt-in and the
-             * query budget bounds the retained objects. A fresh solver per
-             * query also keeps c->solver untouched for the proof path. */
+            /* Trace queries run on a dedicated solver per query. Z3 solver
+             * (and model) objects are reference-counted by the caller in this
+             * API: without inc_ref a solver can be freed by Z3's internal
+             * bookkeeping while still in use, which corrupts other live
+             * solvers (segfault on the next push/check). Keep an explicit
+             * ref for the lifetime of this local solver. */
             ts = Z3_mk_solver (c->z3);
+            Z3_solver_inc_ref (c->z3, ts);
             if (pc != NULL)
             {
                 Z3_solver_assert (c->z3, ts, pc);
@@ -1575,6 +1876,7 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
             {
                 sat = -1;
             }
+            Z3_solver_dec_ref (c->z3, ts);
         }
     }
     else
@@ -1616,9 +1918,12 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
 }
 
 /* Legacy diagnostic path, now recorded as a named FAIL verification
- * condition. Kept signature-compatible in output with the old sv_report. */
-static void sv_report (struct sv_ctx *c, U1 kind, const char *short_name,
-                       const char *msg)
+ * condition. Kept signature-compatible in output with the old sv_report.
+ * The optional steps carry a structural witness trace (see sv_struct_trace)
+ * for findings that are proved without a dedicated vc_check query. */
+static void sv_report_steps (struct sv_ctx *c, U1 kind, const char *short_name,
+                             const char *msg, struct lv_trace_step *steps,
+                             S2 nsteps)
 {
     U1 name[LV_VC_NAME_MAX];
 
@@ -1645,8 +1950,14 @@ static void sv_report (struct sv_ctx *c, U1 kind, const char *short_name,
     name[LV_VC_NAME_MAX - 1] = 0;
 
     vc_add (c, kind, (const char *) name, (S2) c->cur_line, c->cur_unroll,
-            LV_VC_FAIL, msg, NULL, 0);
+            LV_VC_FAIL, msg, steps, nsteps);
     warn_line_mark (sv_warn_key (c));
+}
+
+static void sv_report (struct sv_ctx *c, U1 kind, const char *short_name,
+                       const char *msg)
+{
+    sv_report_steps (c, kind, short_name, msg, NULL, 0);
 }
 
 static void sarif_string (FILE *f, const char *s)
@@ -1844,7 +2155,7 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
             vi = sv_find_var (p, toks[dest]);
             if (vi >= 0 && p->vars[vi].modeled == 1)
             {
-                e->v[vi] = sv_fresh (c, p, toks[dest]);
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
             }
             e->precise = 0;
             return;
@@ -1866,11 +2177,11 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
             return;
         }
         {
-            Z3_ast bv = sv_to_bv (c, v);
+            Z3_ast bv = sv_store_val (c, p, vi, v);
 
             if (bv == NULL)
             {
-                e->v[vi] = sv_fresh (c, p, toks[dest]);
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
                 e->precise = 0;
                 return;
             }
@@ -2038,7 +2349,7 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
         S8 array_bytes ALIGN =
             p->vars[vi].arr_count * (S8) p->vars[vi].elem_size;
 
-        if (v.ok == 0 || v.is_bool != 0 || e->precise == 0)
+        if (v.ok == 0 || v.is_bool != 0 || v.is_fp != 0 || e->precise == 0)
         {
             /* Unmodeled or unprovable index: an honest UNKNOWN, no query. */
             snprintf ((char *) msg, sizeof (msg),
@@ -2156,20 +2467,20 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
             struct sv_val v = sv_eval (c, p, e, nt, sv_tokens, name_idx + 1, nt - 2);
             if (v.ok == 0)
             {
-                e->v[vi] = sv_fresh (c, p, sv_tokens[name_idx]);
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
                 e->precise = 0;
                 return;
             }
-            e->v[vi] = sv_to_bv (c, v);
+            e->v[vi] = sv_store_val (c, p, vi, v);
             if (e->v[vi] == NULL)
             {
-                e->v[vi] = sv_fresh (c, p, sv_tokens[name_idx]);
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
                 e->precise = 0;
             }
         }
         else
         {
-            e->v[vi] = sv_fresh (c, p, sv_tokens[name_idx]);
+            e->v[vi] = sv_fresh_var (c, p, e, vi);
         }
         return;
     }
@@ -2194,7 +2505,7 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
                     vi = sv_find_var (p, sv_tokens[k]);
                     if (vi >= 0 && p->vars[vi].modeled == 1)
                     {
-                        e->v[vi] = sv_fresh (c, p, sv_tokens[k]);
+                        e->v[vi] = sv_fresh_var (c, p, e, vi);
                     }
                 }
             }
@@ -2250,7 +2561,7 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
             if (vi >= 0 && p->vars[vi].modeled == 1 &&
                 p->vars[vi].is_const == 0)
             {
-                e->v[vi] = sv_fresh (c, p, sv_tokens[i - 1]);
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
             }
             return;
         }
@@ -4031,6 +4342,59 @@ static S2 sv_race_name_list (struct sv_part *parts, S2 nparts,
     return (n);
 }
 
+/* Structural witness trace for a data-race hazard. Unlike the value traces
+ * of vc_trace_capture there is no SMT model here: the conflicting unlocked
+ * accesses themselves are the counterexample. One step is emitted per
+ * selected part (first_li names the witness access of each part), in
+ * access-table order. Returns the number of steps written. */
+static S2 sv_race_trace (struct sv_ctx *c, struct sv_part *parts,
+                         const struct sv_shared_access *accs, S2 naccs,
+                         const U1 *var, const U1 *part_sel,
+                         const S2 *first_li,
+                         struct lv_trace_step *steps, S2 max)
+{
+    S2 n = 0;
+    S2 j;
+
+    for (j = 0; j < naccs && n < max; j++)
+    {
+        struct sv_part *p = &parts[accs[j].part];
+        S2 li = accs[j].li;
+        U1 file[MAXSTRLEN + 1];
+        S2 line;
+
+        if (strcmp ((const char *) accs[j].var, (const char *) var) != 0)
+        {
+            continue;
+        }
+        if (accs[j].locked == 1)
+        {
+            continue;
+        }
+        if (part_sel != NULL && part_sel[accs[j].part] == 0)
+        {
+            continue;
+        }
+        /* One witness per part: exactly the selected first access. */
+        if (first_li != NULL && accs[j].li != first_li[accs[j].part])
+        {
+            continue;
+        }
+        sv_set_line (c, p, li);
+        snprintf ((char *) file, sizeof (file), "%s", sv_current_file (c));
+        line = (li >= 0 && li < p->count) ? p->line_nums[li] : 0;
+        snprintf ((char *) steps[n].text, LV_VC_TRACE_TEXT,
+                  "#%d %.40s %s shared variable '%.40s' (%.56s:%lld)",
+                  (int) n, (const char *) p->name,
+                  accs[j].is_write == 1 ? "writes" : "reads",
+                  (const char *) var, (const char *) file,
+                  (long long) line);
+        steps[n].text[LV_VC_TRACE_TEXT - 1] = 0;
+        n++;
+    }
+    return n;
+}
+
 static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
 {
     static struct sv_lab_ref labs[SV_RACE_LABS];
@@ -4364,6 +4728,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                 U1 msg[LV_VC_MSG_MAX];
                 U1 part_sel[SV_RACE_PARTS];
                 S2 first_li[SV_RACE_PARTS];
+                struct lv_trace_step steps[LV_VC_TRACE_MAX];
+                S2 nsteps;
                 S2 p2;
 
                 memset (part_sel, 0, sizeof (part_sel));
@@ -4388,6 +4754,13 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                           "data race hazard: shared variable '%.200s' is written by "
                           "thread functions %.200s without synchronization",
                           (const char *) var, (const char *) fnlist);
+                nsteps = 0;
+                if (linter_bmc_cfg.trace == 1 || linter_bmc_cfg.sarif == 1)
+                {
+                    nsteps = sv_race_trace (c, parts, accs, naccs, var,
+                                            part_sel, first_li, steps,
+                                            LV_VC_TRACE_MAX);
+                }
 
                 for (p2 = 0; p2 < nparts; p2++)
                 {
@@ -4403,7 +4776,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                               c->cur_func, (long long) c->cur_line);
                     name[LV_VC_NAME_MAX - 1] = 0;
                     vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
-                            c->cur_unroll, LV_VC_FAIL, (const char *) msg, NULL, 0);
+                            c->cur_unroll, LV_VC_FAIL, (const char *) msg,
+                            steps, nsteps);
                 }
                 continue;
             }
@@ -4418,6 +4792,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                 U1 part_w[SV_RACE_PARTS];
                 U1 part_r[SV_RACE_PARTS];
                 S2 first_li[SV_RACE_PARTS];
+                struct lv_trace_step steps[LV_VC_TRACE_MAX];
+                S2 nsteps;
                 S2 conflict = 0;
                 S2 e1;
                 S2 e2;
@@ -4475,6 +4851,13 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                           "synchronization",
                           (const char *) var, (const char *) wlist,
                           (const char *) rlist);
+                nsteps = 0;
+                if (linter_bmc_cfg.trace == 1 || linter_bmc_cfg.sarif == 1)
+                {
+                    nsteps = sv_race_trace (c, parts, accs, naccs, var,
+                                            part_sel, first_li, steps,
+                                            LV_VC_TRACE_MAX);
+                }
 
                 for (p2 = 0; p2 < nparts; p2++)
                 {
@@ -4490,7 +4873,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                               c->cur_func, (long long) c->cur_line);
                     name[LV_VC_NAME_MAX - 1] = 0;
                     vc_add (c, LV_VC_RACE, (const char *) name, (S2) c->cur_line,
-                            c->cur_unroll, LV_VC_FAIL, (const char *) msg, NULL, 0);
+                            c->cur_unroll, LV_VC_FAIL, (const char *) msg,
+                            steps, nsteps);
                 }
             }
         }
@@ -4523,6 +4907,8 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                 U1 target[MAXSTRLEN + 1];
                 U1 name[LV_VC_NAME_MAX];
                 U1 msg[LV_VC_MSG_MAX];
+                struct lv_trace_step steps[LV_VC_TRACE_MAX];
+                S2 nsteps;
 
                 if (sv_line_is_comment (parts[main_pi].lines[li]) == 1)
                 {
@@ -4563,6 +4949,41 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                     {
                         continue;
                     }
+                    /* Structural witness: main's write plus the first
+                     * conflicting thread write. */
+                    nsteps = 0;
+                    if (linter_bmc_cfg.trace == 1 || linter_bmc_cfg.sarif == 1)
+                    {
+                        struct sv_part *tp;
+                        U1 file[MAXSTRLEN + 1];
+
+                        sv_set_line (c, &parts[main_pi], li);
+                        snprintf ((char *) file, sizeof (file), "%s",
+                                  sv_current_file (c));
+                        snprintf ((char *) steps[nsteps].text,
+                                  LV_VC_TRACE_TEXT,
+                                  "#0 main writes shared variable '%.40s' "
+                                  "(%.56s:%lld)",
+                                  (const char *) target,
+                                  (const char *) file,
+                                  (long long) parts[main_pi].line_nums[li]);
+                        steps[nsteps].text[LV_VC_TRACE_TEXT - 1] = 0;
+                        nsteps = 1;
+                        tp = &parts[accs[k].part];
+                        sv_set_line (c, tp, accs[k].li);
+                        snprintf ((char *) file, sizeof (file), "%s",
+                                  sv_current_file (c));
+                        snprintf ((char *) steps[nsteps].text,
+                                  LV_VC_TRACE_TEXT,
+                                  "#%d %.40s writes shared variable '%.40s' "
+                                  "(%.56s:%lld)",
+                                  (int) nsteps, (const char *) tp->name,
+                                  (const char *) target,
+                                  (const char *) file,
+                                  (long long) tp->line_nums[accs[k].li]);
+                        steps[nsteps].text[LV_VC_TRACE_TEXT - 1] = 0;
+                        nsteps = 2;
+                    }
                     snprintf ((char *) c->cur_func, MAXSTRLEN + 1, "%s",
                               (const char *) parts[main_pi].name);
                     c->cur_func[MAXSTRLEN] = 0;
@@ -4577,7 +4998,7 @@ static void sv_race_check (struct sv_ctx *c, struct sv_part *parts, S2 nparts)
                     name[LV_VC_NAME_MAX - 1] = 0;
                     vc_add (c, LV_VC_RACE, (const char *) name,
                             (S2) c->cur_line, c->cur_unroll, LV_VC_FAIL,
-                            (const char *) msg, NULL, 0);
+                            (const char *) msg, steps, nsteps);
                     break;
                 }
             }
@@ -4661,7 +5082,10 @@ void linter_solver_file (const char *fname)
         return;
     }
     c.solver = Z3_mk_solver (c.z3);
+    Z3_solver_inc_ref (c.z3, c.solver);
     c.bv64 = Z3_mk_bv_sort (c.z3, 64);
+    c.fp64 = Z3_mk_fpa_sort_64 (c.z3);
+    c.rne = Z3_mk_fpa_rne (c.z3);
     if (linter_bmc_cfg.timeout_ms > 0)
     {
         Z3_params zparams = Z3_mk_params (c.z3);
@@ -4706,7 +5130,7 @@ void linter_solver_file (const char *fname)
         {
             if (p->vars[k].modeled == 1)
             {
-                e->v[k] = sv_fresh (&c, p, p->vars[k].name);
+                e->v[k] = sv_fresh_var (&c, p, e, k);
             }
         }
         memset (&in, 0, sizeof (in));
@@ -4728,6 +5152,7 @@ void linter_solver_file (const char *fname)
                 linter_bmc_vc_unknown, (int) c.unroll);
     }
     bmc_write_sarif (fname);
+    Z3_solver_dec_ref (c.z3, c.solver);
     Z3_del_context (c.z3);
 }
 

@@ -90,6 +90,7 @@ S8 return_args_ind ALIGN = -1;
 struct vars
 {
     U1 name[MAXSTRLEN + 1];
+    U1 decl_func[MAXSTRLEN + 1]; // function the variable was declared in
     U1 type;
     U1 strict_arg;
 
@@ -193,6 +194,35 @@ U1 warn_line_marked (S8 line)
 U1 function_name_current[MAXSTRLEN + 1];
 U1 function_check_stpop = 0;    // set to 1 by: // (func args stpop)
 
+// lookahead for parse_line(): the raw text of the line after the one being
+// parsed, or NULL at end of file. The old "(args :func call)" form pops the
+// result with "(dest stpopi)" on the NEXT line, so the same-line stpop check
+// consults this pointer. Set by the interprocedural re-parse loop; the
+// streaming line loop cannot provide it and resets it to NULL.
+U1 *parse_line_next = NULL;
+
+// Deferred stpop check for the old "(args :func call)" form: when the callee
+// returns a value but no stpop is on the call line, parse_line cannot peek
+// at the file, so it sets parse_line_needs_stpop and stores the call text.
+// The streaming line loop then checks the next raw line with a file-position
+// lookahead and reports the error at the call line if no stpop follows.
+U1 parse_line_needs_stpop = 0;
+U1 parse_line_stpop_line[MAXSTRLEN + 1];
+
+// .l1h include processing: "#include <file>" lines pull in the header
+// declarations (the library constants and variables — e.g. the i_type /
+// d_type / s_type memory-object type markers — live in the headers). The
+// -I paths extend the search; the seen-list guards duplicates and cycles.
+#define LINTER_INCLUDE_DIRS_MAX 8
+#define LINTER_INCLUDE_SEEN_MAX 32
+#define LINTER_INCLUDE_DEPTH_MAX 8
+U1 include_dirs[LINTER_INCLUDE_DIRS_MAX][MAXSTRLEN + 1];
+S2 include_dirs_ind = -1;
+U1 include_seen[LINTER_INCLUDE_SEEN_MAX][MAXSTRLEN + 1];
+S2 include_seen_ind = -1;
+S2 include_depth = 0;
+S2 linter_process_include (U1 *line);
+
 // ---------------------------------------------------------------------------
 // interprocedural data-flow analysis
 //
@@ -243,6 +273,7 @@ S2 ip_raw_callee_name (U1 *line, U1 *name);
 void ip_capture_return (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line);
 void ip_cleanup (void);
 S2 ip_find_func (U1 *name);
+S2 ip_func_returns_value (S2 fi);
 
 // pointer only const type and not as a target to vallue copy
 U1 pointer_strict = 0;
@@ -1057,6 +1088,83 @@ S8 find_var_index (U1 *name)
         }
     }
     return (-1);
+}
+
+// The compiler emits a "<name>addr" quadword data slot for every string
+// variable: it holds the string's byte offset in the data segment and
+// programs pass it to functions needing the address (old code relies on
+// this: "(fontnameaddr fontsize :sdl_font_ttf !)" with only "fontname"
+// declared). Register the implicit variable — initialized (the compiler
+// fills it at load time) but with an unknown value — unless the program
+// declares it explicitly itself. The slot is NOT const: the compiler
+// leaves it writable and old code redirects strings through it (hello-
+// print: "(Pvar~ stringvar~addr :=)").
+void linter_decl_string_addr (U1 *name)
+{
+    U1 addr_name[MAXSTRLEN + 1];
+    S8 i ALIGN = 0;
+
+    while (name[i] != '\0')
+    {
+        i++;
+    }
+    if (i + 4 > MAXSTRLEN)
+    {
+        return;
+    }
+    memcpy (addr_name, name, (size_t) i);
+    addr_name[i] = 'a';
+    addr_name[i + 1] = 'd';
+    addr_name[i + 2] = 'd';
+    addr_name[i + 3] = 'r';
+    addr_name[i + 4] = '\0';
+
+    if (find_var_index (addr_name) != -1)
+    {
+        return;                 // the program declares it explicitly
+    }
+    if (vars_ind >= MAXVARS - 1)
+    {
+        return;                 // table full: stay quiet
+    }
+
+    vars_ind++;
+    strcpy ((char *) vars[vars_ind].name, (const char *) addr_name);
+    strcpy ((char *) vars[vars_ind].decl_func,
+            (const char *) function_name_current);
+    vars[vars_ind].type = QUADWORD;
+    vars[vars_ind].strict_arg = 0;
+    vars[vars_ind].initialized = 1;
+    vars[vars_ind].pointer_set = 0;
+    vars[vars_ind].is_pointer = 0;
+    vars[vars_ind].is_array = 0;
+    vars[vars_ind].is_string = 0;
+    vars[vars_ind].is_const = 0;         // compiler slot stays writable
+    vars[vars_ind].warned_uninit = 0;
+    vars[vars_ind].pointer_null = 0;
+    vars[vars_ind].freed = 0;
+    vars[vars_ind].warned_null = 0;
+    vars[vars_ind].warned_freed = 0;
+    vars[vars_ind].aliased = 0;
+    vars[vars_ind].value_known = 0;        // data offset: unknown to the linter
+    vars[vars_ind].value = 0;
+    vars[vars_ind].dvalue_known = 0;
+    vars[vars_ind].dvalue = 0.0;
+    vars[vars_ind].array_size = -1;
+    vars[vars_ind].capacity = -1;
+    vars[vars_ind].str_len_known = 0;
+    vars[vars_ind].str_len = 0;
+    vars[vars_ind].range_known = 0;
+    vars[vars_ind].range_min = 0;
+    vars[vars_ind].range_max = 0;
+    vars[vars_ind].may_zero = 0;
+    vars[vars_ind].heap_state = 0;
+    vars[vars_ind].heap_size_known = 0;
+    vars[vars_ind].heap_size = -1;
+    vars[vars_ind].heap_origin = 0;
+    vars[vars_ind].ptr_off_known = 0;
+    vars[vars_ind].ptr_off = 0;
+    vars[vars_ind].write_pending = 0;
 }
 
 U1 var_is_pointer_candidate (U1 *name)
@@ -2299,6 +2407,18 @@ U1 flow_line_is_ignorable (S2 nt, U1 tokens[][MAXSTRLEN + 1])
         if (strcmp ((const char *) op, "39") == 0 ||
             strcmp ((const char *) op, "40") == 0 ||
             strcmp ((const char *) op, "255") == 0)
+        {
+            return (1);
+        }
+    }
+    // "!"-form tail markers: "(:memory_bounds_on !)", "(:memory_bounds_off !)"
+    // and "(var :exit !)" sit in the same tail positions as the intr forms.
+    for (i = 0; i + 1 < nt; i++)
+    {
+        if (strcmp ((const char *) tokens[i], ":") == 0 &&
+            (strcmp ((const char *) tokens[i + 1], "memory_bounds_on") == 0 ||
+             strcmp ((const char *) tokens[i + 1], "memory_bounds_off") == 0 ||
+             strcmp ((const char *) tokens[i + 1], "exit") == 0))
         {
             return (1);
         }
@@ -5722,12 +5842,40 @@ S2 safety_check_line (U1 *line)
         if (nt > 4)
         {
             name = safety_tokens[4];
-            if (find_var_index (name) != -1)
             {
-                linter_warnings++;
-                printf ("linter error: variable '%s' is declared more than once (last declaration wins)!\n", name);
-                print_lint_location ();
-                printf (" > %s\n", line);
+                S8 dup_vi = find_var_index (name);
+                S2 name_len = 0;
+                U1 is_dup = 0;
+
+                while (name[name_len] != '\0')
+                {
+                    name_len++;
+                }
+
+                if (dup_vi != -1)
+                {
+                    // Thread-local "~" variables (declared via "#var ~ func")
+                    // are function-local: re-declaring them in another
+                    // function is the normal compiler idiom, not a duplicate.
+                    if (name_len > 0 && name[name_len - 1] == '~' &&
+                        strcmp ((const char *) vars[dup_vi].decl_func,
+                                (const char *) function_name_current) != 0)
+                    {
+                        is_dup = 0;
+                    }
+                    else
+                    {
+                        is_dup = 1;
+                    }
+                }
+
+                if (is_dup == 1)
+                {
+                    linter_warnings++;
+                    printf ("linter error: variable '%s' is declared more than once (last declaration wins)!\n", name);
+                    print_lint_location ();
+                    printf (" > %s\n", line);
+                }
             }
         }
 
@@ -5773,6 +5921,20 @@ S2 safety_check_line (U1 *line)
     }
 
     op = get_intr_op (nt, safety_tokens);
+    if (op == -1)
+    {
+        // The "!"-form exit call "(var :exit !)" is interrupt 255.
+        S2 k;
+        for (k = 0; k + 1 < nt; k++)
+        {
+            if (strcmp ((const char *) safety_tokens[k], ":") == 0 &&
+                strcmp ((const char *) safety_tokens[k + 1], "exit") == 0)
+            {
+                op = 255;
+                break;
+            }
+        }
+    }
     if (op != -1)
     {
         is_intr = 1;
@@ -7150,33 +7312,240 @@ S2 check_exit_call (U1 *line)
     S2 var_start;
     U1 varname[MAXSTRLEN];
     S2 var_type;
+    U1 exit_kw = 0;
 
     start_pos = searchstr (line, (U1 *) "(255", 0, 0, TRUE);
-    if (start_pos == -1)
-    {
-        // error, no valid exit call interrupt start
-        return (1);
-    }
-
     end_pos = searchstr (line, (U1 *) "intr0)", 0, 0, TRUE);
-    if (end_pos == -1)
+
+    // "exit (var)" / "(exit var)" form: the whole-line exit keyword with
+    // the exit-code variable in brackets or as the bare token before the
+    // closing parenthesis. The variable is the content of the brackets.
     {
-        // error, no valid exit call interrupt end
-        return (1);
+        S2 ep = 0;
+        S2 paren_open = 0;
+
+        while (line[ep] == ' ' || line[ep] == '\t')
+        {
+            ep++;
+        }
+        if (line[ep] == '(')
+        {
+            paren_open = 1;
+            ep++;
+            while (line[ep] == ' ' || line[ep] == '\t')
+            {
+                ep++;
+            }
+        }
+        if (strncmp ((const char *) line + ep, "exit", 4) == 0 &&
+            (line[ep + 4] == ' ' || line[ep + 4] == '\t' || line[ep + 4] == '('))
+        {
+            S2 op = ep + 4;
+
+            while (line[op] == ' ' || line[op] == '\t')
+            {
+                op++;
+            }
+            if (line[op] == '(')
+            {
+                S2 cl = op;
+
+                while (line[cl] != '\0' && line[cl] != ')')
+                {
+                    cl++;
+                }
+                if (line[cl] == ')' && cl > op + 1)
+                {
+                    j = 0;
+                    for (i = op + 1; i < cl; i++)
+                    {
+                        if (line[i] != ' ' && line[i] != '\t')
+                        {
+                            varname[j] = line[i];
+                            if (j < MAXSTRLEN - 1)
+                            {
+                                j++;
+                            }
+                            else
+                            {
+                                printf ("error: exit interrupt: variable name overflow!\n");
+                                return (1);
+                            }
+                        }
+                    }
+                    varname[j] = '\0';
+                    exit_kw = 1;
+                }
+            }
+            else if (paren_open == 1)
+            {
+                // "(exit var)": the bare token before the closing paren
+                S2 cl = op;
+
+                while (line[cl] != '\0' && line[cl] != ')' && line[cl] != '\n')
+                {
+                    cl++;
+                }
+                if (line[cl] == ')' && cl > op)
+                {
+                    j = 0;
+                    for (i = op; i < cl; i++)
+                    {
+                        if (line[i] != ' ' && line[i] != '\t' && line[i] != ',')
+                        {
+                            varname[j] = line[i];
+                            if (j < MAXSTRLEN - 1)
+                            {
+                                j++;
+                            }
+                            else
+                            {
+                                printf ("error: exit interrupt: variable name overflow!\n");
+                                return (1);
+                            }
+                        }
+                    }
+                    varname[j] = '\0';
+                    if (varname[0] != '\0')
+                    {
+                        exit_kw = 1;
+                    }
+                }
+            }
+        }
     }
 
-    // sane check:
-    if (end_pos <= start_pos)
+    // "intr0 255, ..." form: the assembler-style interrupt line without
+    // parentheses (jit test programs). The exit code is the token after
+    // the interrupt number.
     {
-        printf ("error: exit interrupt syntax error!\n");
-        return (1);
+        S2 ep = 0;
+
+        while (line[ep] == ' ' || line[ep] == '\t')
+        {
+            ep++;
+        }
+        if (strncmp ((const char *) line + ep, "intr0", 5) == 0 &&
+            (line[ep + 5] == ' ' || line[ep + 5] == '\t'))
+        {
+            S2 op = ep + 5;
+
+            while (line[op] == ' ' || line[op] == '\t')
+            {
+                op++;
+            }
+            if (line[op] == '2' && line[op + 1] == '5' && line[op + 2] == '5' &&
+                (line[op + 3] == ' ' || line[op + 3] == '\t' || line[op + 3] == ',' ||
+                 line[op + 3] == '\0' || line[op + 3] == '\n' || line[op + 3] == '\r'))
+            {
+                op += 3;
+                while (line[op] == ' ' || line[op] == '\t' || line[op] == ',')
+                {
+                    op++;
+                }
+                j = 0;
+                while (line[op] != '\0' && line[op] != ' ' && line[op] != '\t' &&
+                       line[op] != ',' && line[op] != ')' && line[op] != '\n' &&
+                       line[op] != '\r')
+                {
+                    if (j < MAXSTRLEN - 1)
+                    {
+                        varname[j] = line[op];
+                        j++;
+                    }
+                    else
+                    {
+                        printf ("error: exit interrupt: variable name overflow!\n");
+                        return (1);
+                    }
+                    op++;
+                }
+                varname[j] = '\0';
+                if (varname[0] != '\0')
+                {
+                    exit_kw = 1;
+                }
+            }
+        }
     }
 
-    var_start = start_pos + 5;
-    j = 0;
-    for (i = var_start; i < end_pos; i++)
+    if (exit_kw == 1)
     {
-        if (line[i] != ' ')
+        // varname already extracted from the "exit (var)" brackets
+    }
+    else if (start_pos != -1 && end_pos != -1)
+    {
+        // old form "(255 var ... intr0)": the exit code is the first
+        // token after the interrupt number.
+
+        // sane check:
+        if (end_pos <= start_pos)
+        {
+            printf ("error: exit interrupt syntax error!\n");
+            return (1);
+        }
+
+        // The exit code is the first token after "(255": a variable or a
+        // numeric literal. Both the space form "(255 var ..." and the
+        // comma form "(255, var, ..." are valid, so skip blanks/commas and
+        // stop the token at the next blank/comma.
+        var_start = start_pos + 4;
+        while (line[var_start] == ' ' || line[var_start] == ',')
+        {
+            var_start++;
+        }
+        j = 0;
+        for (i = var_start; i < end_pos; i++)
+        {
+            if (line[i] != ' ' && line[i] != ',')
+            {
+                varname[j] = line[i];
+                if (j < MAXSTRLEN - 1)
+                {
+                    j++;
+                }
+                else
+                {
+                    // error variable overflow
+                    printf ("error: exit interrupt: variable name overflow!\n");
+                    return (1);
+                }
+            }
+            else
+            {
+                varname[j] = '\0';
+                break;
+            }
+        }
+        varname[j] = '\0';
+    }
+    else
+    {
+        // "!" form "(var :exit !)": the exit code is the variable
+        // immediately before ":exit".
+        S2 exit_pos;
+        S2 var_end;
+
+        exit_pos = searchstr (line, (U1 *) ":exit", 0, 0, TRUE);
+        if (exit_pos == -1)
+        {
+            // error, no valid exit call
+            return (1);
+        }
+
+        var_end = exit_pos;
+        while (var_end > 0 && line[var_end - 1] == ' ')
+        {
+            var_end--;
+        }
+        var_start = var_end;
+        while (var_start > 0 && line[var_start - 1] != ' ' && line[var_start - 1] != '(')
+        {
+            var_start--;
+        }
+
+        j = 0;
+        for (i = var_start; i < var_end; i++)
         {
             varname[j] = line[i];
             if (j < MAXSTRLEN - 1)
@@ -7190,14 +7559,16 @@ S2 check_exit_call (U1 *line)
                 return (1);
             }
         }
-        else
-        {
-            varname[j] = '\0';
-            break;
-        }
+        varname[j] = '\0';
     }
 
     // check vartype
+    // A numeric literal is a valid exit code: "(255 0 0 0 intr0)" and the
+    // comma form "(255, 0, 0, 0, intr0)" do not reference a variable.
+    if (varname[0] != '\0' && is_number_token (varname) == 1)
+    {
+        return (0);
+    }
     var_type = get_varname_type (varname);
     if (var_type == -1)
     {
@@ -7777,6 +8148,7 @@ S2 parse_line (U1 *line)
 
             vars_ind++;
             strcpy ((char *) vars[vars_ind].name, (char *) name);
+            strcpy ((char *) vars[vars_ind].decl_func, (const char *) function_name_current);
             vars[vars_ind].type = vartype;
             vars[vars_ind].strict_arg = 0;
 
@@ -7872,6 +8244,13 @@ S2 parse_line (U1 *line)
             if (is_string == 0 && array_size <= 1 && initialized == 1 && dvalue_known == 1)
             {
                 vars[vars_ind].range_known = 0;
+            }
+
+            // every string variable gets the compiler-generated "<name>addr"
+            // data slot (byte offset of the string) registered implicitly
+            if (is_string == 1)
+            {
+                linter_decl_string_addr (name);
             }
 
             // a string literal is not a numeric range, but constant numeric
@@ -8267,6 +8646,84 @@ S2 parse_line (U1 *line)
         }
     }
 
+    // "!" form exit call "(var :exit !)"
+    pos = searchstr (line, (U1 *) ":exit !)", 0, 0, TRUE);
+    if (pos != -1)
+    {
+        if (check_exit_call (line) == 0)
+        {
+            found_exit = 1;
+        }
+    }
+
+    // "exit (var)" / "(exit var)" form: the whole-line exit keyword with
+    // the exit-code variable in brackets (old code, e.g. "exit (zero)").
+    {
+        S2 ep = 0;
+        S2 has_exit_form = 0;
+
+        while (line[ep] == ' ' || line[ep] == '\t')
+        {
+            ep++;
+        }
+        if (strncmp ((const char *) line + ep, "exit", 4) == 0 &&
+            (line[ep + 4] == ' ' || line[ep + 4] == '\t' || line[ep + 4] == '(') &&
+            strchr ((const char *) line + ep + 4, '(') != NULL)
+        {
+            has_exit_form = 1;
+        }
+        // "(exit var)" form: leading parenthesis before the keyword
+        if (line[ep] == '(')
+        {
+            S2 ep2 = ep + 1;
+
+            while (line[ep2] == ' ' || line[ep2] == '\t')
+            {
+                ep2++;
+            }
+            if (strncmp ((const char *) line + ep2, "exit", 4) == 0 &&
+                (line[ep2 + 4] == ' ' || line[ep2 + 4] == '\t'))
+            {
+                has_exit_form = 1;
+            }
+        }
+        if (has_exit_form == 1)
+        {
+            if (check_exit_call (line) == 0)
+            {
+                found_exit = 1;
+            }
+        }
+    }
+
+    // "intr0 255, ..." form: assembler-style exit interrupt without
+    // parentheses (jit test programs, e.g. "intr0 255, 0, 0, 0").
+    {
+        S2 ep = 0;
+
+        while (line[ep] == ' ' || line[ep] == '\t')
+        {
+            ep++;
+        }
+        if (strncmp ((const char *) line + ep, "intr0", 5) == 0 &&
+            (line[ep + 5] == ' ' || line[ep + 5] == '\t'))
+        {
+            S2 op = ep + 5;
+
+            while (line[op] == ' ' || line[op] == '\t')
+            {
+                op++;
+            }
+            if (line[op] == '2' && line[op + 1] == '5' && line[op + 2] == '5')
+            {
+                if (check_exit_call (line) == 0)
+                {
+                    found_exit = 1;
+                }
+            }
+        }
+    }
+
     // check if function call
     function_call = 0;
     pos = 0;
@@ -8390,8 +8847,14 @@ S2 parse_line (U1 *line)
             // "(:memory_bounds_off !)" inside (unsafe) regions need no stpop.
             U1 no_result = (strcmp ((const char *) name, "memory_bounds_off") == 0 ||
                             strcmp ((const char *) name, "memory_bounds_on") == 0);
+            // The "!" call form "(args :label !)" is a void call: it never
+            // leaves a return value on the stack, so no stpop follows it.
+            // ("!=" lines already returned above, so any "!" here is the
+            // call marker.) Only the old "call" form requires a same-line
+            // stpop.
+            U1 bang_call = (searchstr (line, (U1 *) "!", 0, 0, TRUE) != -1);
 
-            if (no_result == 1)
+            if (no_result == 1 || bang_call == 1)
             {
                 found_stpop = 1;
             }
@@ -8419,10 +8882,37 @@ S2 parse_line (U1 *line)
                 found_stpop = 1;
             }
 
+            // Old "(args :func call)" form: the result is popped by a
+            // "(dest stpopi)" style statement on the NEXT line. Accept it
+            // when the lookahead line carries any stpop variant.
+            if (found_stpop == 0 && parse_line_next != NULL)
+            {
+                stpop = searchstr (parse_line_next, (U1 *) "stpop", 0, 0, TRUE);
+                if (stpop > -1)
+                {
+                    found_stpop = 1;
+                }
+            }
+
+            // Old "(args :func call)" form without any stpop: accept calls
+            // which cannot return a value. The callee is void when it is
+            // not collected (library call such as string_init) or when its
+            // body pushes no stpush* result.
+            if (found_stpop == 0 && ip_func_returns_value (ip_find_func (name)) == 0)
+            {
+                found_stpop = 1;
+            }
+
             if (found_stpop == 0)
             {
-                printf ("parse_line: no stpop statement after function call!\n");
-                return (1);
+                // The callee returns a value but no stpop follows on this
+                // line. parse_line cannot peek at the file, so defer the
+                // error: the streaming line loop checks the next raw line
+                // with a file-position lookahead and reports it at the call
+                // line if no stpop follows.
+                parse_line_needs_stpop = 1;
+                strncpy ((char *) parse_line_stpop_line, (const char *) line, MAXSTRLEN);
+                parse_line_stpop_line[MAXSTRLEN] = '\0';
             }
         }
 
@@ -8440,6 +8930,7 @@ S2 parse_line (U1 *line)
         {
             get_type = 1;
             type_ind = 0;
+            U1 is_nonvar_arg ALIGN = 0;
 
             #if DEBUG
             printf ("parse_line: i (parse_start): %i\n", i);
@@ -8457,7 +8948,9 @@ S2 parse_line (U1 *line)
                     break;
                 }
 
-                if (line[i] != ' ' && line[i] != ')' && line[i] != ':')
+                // comma terminates a token too: comma-form call arguments
+                // "(print_a_lab, vcpu :vcpu_RUN !)" are valid old code.
+                if (line[i] != ' ' && line[i] != ')' && line[i] != ':' && line[i] != ',')
                 {
                     if (type_ind >= MAXSTRLEN)
                     {
@@ -8505,15 +8998,29 @@ S2 parse_line (U1 *line)
             printf ("parse-line: call function type: '%s'\n", type);
             #endif
 
-            vartype = get_varname_type (type);
-            if (vartype == -1)
+            // Non-variable argument tokens are legal: empty tokens (double
+            // blanks, comma runs), numeric literals and operators
+            // (comma-form and expression-style arguments, e.g. the "<" in
+            // "(loop maxloop < :dofor !)"). They are counted for the
+            // argument bookkeeping but skip the variable lookup and the
+            // declared-type check.
+            is_nonvar_arg = (type[0] == '\0' || is_number_token (type) == 1 ||
+                             operator_precedence (type) >= 0);
+
+            vartype = 0;
+            if (is_nonvar_arg == 0)
             {
-                // error no valid vartype
-                printf ("parse-line: call function: invalid variable: '%s' ! \n", type);
-                return (1);
+                vartype = get_varname_type (type);
+                if (vartype == -1)
+                {
+                    // error no valid vartype
+                    printf ("parse-line: call function: invalid variable: '%s' ! \n", type);
+                    return (1);
+                }
             }
 
-            if (function_index >= 0 && function_args[function_index].strict == 1)
+            if (function_index >= 0 && function_args[function_index].strict == 1 &&
+                is_nonvar_arg == 0)
             {
                 {
                     // EDIT neu2
@@ -8562,7 +9069,8 @@ S2 parse_line (U1 *line)
                     continue;
                 }
 
-                if (function_args[function_index].arg_type[args_ind] != VARTYPE_ANY)
+                if (is_nonvar_arg == 0 &&
+                    function_args[function_index].arg_type[args_ind] != VARTYPE_ANY)
                 {
                     // not an any var type, check:
                     if (function_args[function_index].arg_type[args_ind] != vartype)
@@ -8586,7 +9094,8 @@ S2 parse_line (U1 *line)
                 do_parse_vars = 0;
             }
 
-            if (function_index >= 0 && function_args[function_index].strict == 1)
+            if (function_index >= 0 && function_args[function_index].strict == 1 &&
+                is_nonvar_arg == 0)
             {
                 // EDIT neu
                 set_var_strict (type);
@@ -9454,6 +9963,326 @@ S2 ip_find_func (U1 *name)
     return (-1);
 }
 
+// 1 when the collected callee (index from ip_find_func) returns a value:
+// a "// (return args ...)" annotation or a stpush* instruction in the body.
+// 0 for unknown/external functions and void bodies — the old
+// "(args :func call)" form uses this to accept calls without stpop.
+S2 ip_func_returns_value (S2 fi)
+{
+    S2 i;
+
+    if (fi < 0 || ip_funcs == NULL || fi > ip_funcs_ind)
+    {
+        return (0);
+    }
+    if (ip_funcs[fi].returns > 0)
+    {
+        return (1);
+    }
+    for (i = 0; i < ip_funcs[fi].line_count; i++)
+    {
+        if (searchstr (ip_funcs[fi].lines[i], (U1 *) "stpush", 0, 0, TRUE) != -1)
+        {
+            return (1);
+        }
+    }
+    return (0);
+}
+
+// build "dir/name" into out (bounded); returns 0 on success, 1 when the
+// result would not fit. A missing separator between dir and name is added.
+static S2 linter_inc_path (U1 *dir, U1 *name, U1 *out)
+{
+    S2 dl = 0;
+    S2 nl = 0;
+
+    while (dir[dl] != '\0')
+    {
+        dl++;
+    }
+    while (name[nl] != '\0')
+    {
+        nl++;
+    }
+    if (dl + nl + 1 > MAXSTRLEN)
+    {
+        return (1);
+    }
+    memcpy (out, dir, (size_t) dl);
+    if (dl > 0 && dir[dl - 1] != '/')
+    {
+        out[dl] = '/';
+        dl++;
+    }
+    memcpy (out + dl, name, (size_t) nl);
+    out[dl + nl] = '\0';
+    return (0);
+}
+
+// Process a "#include <file.l1h>" line: the .l1h headers declare the
+// constants and variables (e.g. the i_type/d_type/s_type memory-object
+// type markers) which the linter must know. Preprocessor macro lines
+// (#func, #define, ...) are not expanded by the linter and are skipped;
+// ordinary lines are handed to parse_line() so the declarations land in
+// the variable table. Nested includes are processed recursively (bounded
+// depth, each header is included only once). Returns 1 on errors.
+S2 linter_process_include (U1 *line)
+{
+    S2 ep = 0;
+    S2 i, j, k;
+    U1 inc_name[MAXSTRLEN + 1];
+    U1 inc_path[MAXSTRLEN + 1];
+    U1 progdir[MAXSTRLEN + 1];
+    U1 hlbuf[MAXSTRLEN + 1];
+    char *read = NULL;
+    FILE *finc = NULL;
+    S8 hlinenum = 0;
+    S2 err = 0;
+
+    while (line[ep] == ' ' || line[ep] == '\t')
+    {
+        ep++;
+    }
+    if (strncmp ((const char *) line + ep, "#include", 8) != 0)
+    {
+        return (0);
+    }
+    i = ep + 8;
+    while (line[i] == ' ' || line[i] == '\t')
+    {
+        i++;
+    }
+    if (line[i] == '"')
+    {
+        printf ("linter error: #include: quote found: \" !\n");
+        return (1);
+    }
+    if (line[i] != '<')
+    {
+        printf ("linter error: #include: no <file> found!\n");
+        return (1);
+    }
+    i++;
+    j = 0;
+    while (line[i] != '\0' && line[i] != '>' && line[i] != '\n' &&
+           line[i] != '\r')
+    {
+        if (j < MAXSTRLEN)
+        {
+            inc_name[j] = line[i];
+            j++;
+        }
+        i++;
+    }
+    inc_name[j] = '\0';
+    if (line[i] != '>')
+    {
+        printf ("linter error: #include: no > found!\n");
+        return (1);
+    }
+    if (inc_name[0] == '\0')
+    {
+        printf ("linter error: #include: empty file name!\n");
+        return (1);
+    }
+
+    // duplicate / cycle guard: include each header only once
+    for (k = 0; k <= include_seen_ind; k++)
+    {
+        if (strcmp ((const char *) include_seen[k], (const char *) inc_name) == 0)
+        {
+            return (0);
+        }
+    }
+    if (include_depth >= LINTER_INCLUDE_DEPTH_MAX)
+    {
+        printf ("linter warning: #include recursion too deep at '%s'!\n",
+                (const char *) inc_name);
+        return (0);
+    }
+
+    // directory of the linted program file
+    progdir[0] = '\0';
+    if (current_input_file != NULL)
+    {
+        const char *slash = strrchr (current_input_file, '/');
+
+        if (slash != NULL)
+        {
+            S2 n = (S2) (slash - current_input_file);
+
+            if (n > MAXSTRLEN)
+            {
+                n = MAXSTRLEN;
+            }
+            memcpy (progdir, current_input_file, (size_t) n);
+            progdir[n] = '\0';
+        }
+    }
+
+    // search order: -I directories, the program's own directory, the l1vm
+    // source layout (progdir/../include, progdir/include), the working
+    // directory and its include/ subdirectory.
+    for (k = 0; k <= include_dirs_ind && finc == NULL; k++)
+    {
+        if (linter_inc_path (include_dirs[k], inc_name, inc_path) == 0)
+        {
+            finc = fopen ((const char *) inc_path, "r");
+        }
+    }
+    if (finc == NULL && progdir[0] != '\0')
+    {
+        if (linter_inc_path (progdir, inc_name, inc_path) == 0)
+        {
+            finc = fopen ((const char *) inc_path, "r");
+        }
+    }
+    if (finc == NULL && progdir[0] != '\0')
+    {
+        S2 pl = 0;
+        U1 sub[MAXSTRLEN + 1];
+
+        while (progdir[pl] != '\0')
+        {
+            pl++;
+        }
+        if (pl + 16 < MAXSTRLEN)
+        {
+            strcpy ((char *) sub, (const char *) progdir);
+            strcat ((char *) sub, "/../include");
+            if (linter_inc_path (sub, inc_name, inc_path) == 0)
+            {
+                finc = fopen ((const char *) inc_path, "r");
+            }
+            if (finc == NULL)
+            {
+                strcpy ((char *) sub, (const char *) progdir);
+                strcat ((char *) sub, "/include");
+                if (linter_inc_path (sub, inc_name, inc_path) == 0)
+                {
+                    finc = fopen ((const char *) inc_path, "r");
+                }
+            }
+        }
+    }
+    if (finc == NULL)
+    {
+        finc = fopen ((const char *) inc_name, "r");
+        if (finc == NULL)
+        {
+            if (linter_inc_path ((U1 *) "include", inc_name, inc_path) == 0)
+            {
+                finc = fopen ((const char *) inc_path, "r");
+            }
+        }
+    }
+    if (finc == NULL)
+    {
+        printf ("linter warning: #include: can't open include file '%s'!\n",
+                (const char *) inc_name);
+        return (0);
+    }
+
+    // mark as seen before processing (guards include cycles)
+    if (include_seen_ind < LINTER_INCLUDE_SEEN_MAX - 1)
+    {
+        include_seen_ind++;
+        strcpy ((char *) include_seen[include_seen_ind],
+                (const char *) inc_name);
+    }
+
+    include_depth++;
+    while ((read = fgets_uni ((char *) hlbuf, MAXSTRLEN + 1, finc)) != NULL)
+    {
+        S2 lp = 0;
+
+        hlinenum++;
+        while (hlbuf[lp] == ' ' || hlbuf[lp] == '\t')
+        {
+            lp++;
+        }
+        if (hlbuf[lp] == '\0' || hlbuf[lp] == '\n' || hlbuf[lp] == '\r')
+        {
+            continue;
+        }
+        if (hlbuf[lp] == '/' && hlbuf[lp + 1] == '/')
+        {
+            continue;                       // comment
+        }
+        if (hlbuf[lp] == '>' && hlbuf[lp + 1] == '>')
+        {
+            continue;                       // header comment
+        }
+        if (hlbuf[lp] == '#')
+        {
+            if (strncmp ((const char *) hlbuf + lp, "#include", 8) == 0)
+            {
+                if (linter_process_include (hlbuf) != 0)
+                {
+                    err = 1;
+                }
+            }
+            // other preprocessor lines (#func, #define, ...) are macros
+            // which the linter does not expand: skip them.
+            continue;
+        }
+
+        parse_line_next = NULL;
+        parse_line_needs_stpop = 0;
+        if (parse_line (hlbuf) != 0)
+        {
+            S2 ll = 0;
+
+            while (hlbuf[ll] != '\0')
+            {
+                ll++;
+            }
+            while (ll > 0 && (hlbuf[ll - 1] == '\n' || hlbuf[ll - 1] == '\r'))
+            {
+                ll--;
+            }
+            hlbuf[ll] = '\0';
+            printf ("linter error:\n");
+            printf ("file: '%s' line: %lli\n", (const char *) inc_name,
+                    (long long) hlinenum);
+            printf (" > %s\n", (const char *) hlbuf);
+            err = 1;
+        }
+        else if (parse_line_needs_stpop == 1)
+        {
+            // old-style call in the header: check the next header line for
+            // stpop with a file-position lookahead, then rewind.
+            fpos_t save_pos;
+            U1 nlbuf[MAXSTRLEN + 1];
+            S2 has_stpop = 0;
+
+            parse_line_needs_stpop = 0;
+            if (fgetpos (finc, &save_pos) == 0)
+            {
+                read = fgets_uni ((char *) nlbuf, MAXSTRLEN + 1, finc);
+                if (read != NULL)
+                {
+                    has_stpop =
+                        (searchstr (nlbuf, (U1 *) "stpop", 0, 0, TRUE) != -1);
+                }
+                (void) fsetpos (finc, &save_pos);
+            }
+            if (has_stpop == 0)
+            {
+                printf ("parse_line: no stpop statement after function call!\n");
+                printf ("linter error:\n");
+                printf ("file: '%s' line: %lli\n", (const char *) inc_name,
+                        (long long) hlinenum);
+                printf (" > %s\n", (const char *) parse_line_stpop_line);
+                err = 1;
+            }
+        }
+    }
+    include_depth--;
+    fclose (finc);
+    return (err);
+}
+
 // parse "// (func args [S] name type ...)" and "// (return args name type ...)"
 S2 ip_parse_annotation_raw (U1 *line, const char *prefix, S2 is_func)
 {
@@ -10314,6 +11143,7 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
         ip_budget--;
         ip_last_return_seen = 0;
         ip_last_return_count = 0;
+        parse_line_next = (i + 1 < f->line_count) ? f->lines[i + 1] : NULL;
         (void) parse_line (f->lines[i]);
         if (ip_last_return_seen == 1)
         {
@@ -10321,6 +11151,13 @@ S2 ip_analyze_call (U1 *callee, S2 nargs, U1 *call_args[], U1 *line)
                              ip_last_return, ip_last_return_count);
         }
     }
+
+    // The sandbox cannot do a file-position lookahead: drop the lookahead
+    // state so the enclosing streaming parse_line() does not see a stale
+    // "next line". The streaming pass re-parses every line and reports a
+    // missing stpop itself.
+    parse_line_next = NULL;
+    parse_line_needs_stpop = 0;
 
     fflush (stdout);
     if (saved_stdout >= 0)
@@ -10508,10 +11345,43 @@ int main (int ac, char *av[])
             ai++;
             continue;
         }
+        if (strcmp (av[ai], "-I") == 0 || strcmp (av[ai], "--include-dir") == 0)
+        {
+            if (ai + 1 >= ac)
+            {
+                printf ("ERROR: missing value for %s!\n", av[ai]);
+                cleanup ();
+                exit (1);
+            }
+            if (include_dirs_ind < LINTER_INCLUDE_DIRS_MAX - 1)
+            {
+                include_dirs_ind++;
+                strncpy ((char *) include_dirs[include_dirs_ind], av[ai + 1],
+                         MAXSTRLEN);
+                include_dirs[include_dirs_ind][MAXSTRLEN] = '\0';
+            }
+            ai++;
+            continue;
+        }
+        if (av[ai][0] == '-' && av[ai][1] == 'I' && av[ai][2] != '\0')
+        {
+            // -Idir form (attached path)
+            if (include_dirs_ind < LINTER_INCLUDE_DIRS_MAX - 1)
+            {
+                include_dirs_ind++;
+                strncpy ((char *) include_dirs[include_dirs_ind], av[ai] + 2,
+                         MAXSTRLEN);
+                include_dirs[include_dirs_ind][MAXSTRLEN] = '\0';
+            }
+            ai++;
+            continue;
+        }
         if (strcmp (av[ai], "-h") == 0 || strcmp (av[ai], "--help") == 0)
         {
             printf("l1vm-linter %s\n", VM_VERSION_STR);
-            printf ("l1vm-linter [-strict] <program>\n");
+            printf ("l1vm-linter [-strict] [-I dir] <program>\n");
+            printf ("  -I dir, --include-dir dir\n");
+            printf ("                         search path for #include <file.l1h>\n");
             printf ("  -bmc, --bmc            named VCs + unwinding assertions\n");
             printf ("  -k N, --unwind N       loop unwinding bound (1..64, default 8)\n");
             printf ("  --depth N              call graph bound (1..16, default 4)\n");
@@ -10876,6 +11746,17 @@ int main (int ac, char *av[])
 
             if (do_lint == 1)
             {
+                // "#include <file.l1h>": the headers declare variables the
+                // linter must know (library constants, type markers, ...).
+                if (linter_process_include (buf) != 0)
+                {
+                    ret = 1;
+                }
+
+                // The streaming path has no line array: reset the inter-
+                // procedural lookahead state before parsing.
+                parse_line_next = NULL;
+                parse_line_needs_stpop = 0;
                 if (parse_line (buf) != 0)
                 {
                     ret = 1; // error
@@ -10883,6 +11764,35 @@ int main (int ac, char *av[])
                     printf ("linter error:\n");
                     print_lint_location ();
 					printf (" > %s\n", buf);
+                }
+                else if (parse_line_needs_stpop == 1)
+                {
+                    // Old "(args :func call)" form: the callee returns a
+                    // value, so a "(dest stpopi)" style statement must
+                    // follow on the next line. Check the raw next line with
+                    // a file-position lookahead and rewind — the main loop
+                    // reads it again below.
+                    fpos_t save_pos;
+                    U1 nlbuf[MAXSTRLEN + 1];
+                    S2 has_stpop = 0;
+
+                    parse_line_needs_stpop = 0;
+                    if (fgetpos (finptr, &save_pos) == 0)
+                    {
+                        if (fgets_uni ((char *) nlbuf, MAXSTRLEN + 1, finptr) != NULL)
+                        {
+                            has_stpop = (searchstr (nlbuf, (U1 *) "stpop", 0, 0, TRUE) != -1);
+                        }
+                        (void) fsetpos (finptr, &save_pos);
+                    }
+                    if (has_stpop == 0)
+                    {
+                        printf ("parse_line: no stpop statement after function call!\n");
+                        printf ("linter error:\n");
+                        print_lint_location ();
+                        printf (" > %s\n", parse_line_stpop_line);
+                        ret = 1; // error
+                    }
                 }
             }
         }

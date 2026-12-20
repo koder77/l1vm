@@ -48,9 +48,30 @@ if [ "$status" -eq 0 ]; then
     failed=1
 fi
 
+# "!"-form calls/exit and per-function "~" thread-locals: the fixture is
+# clean apart from the duplicate z~ declaration inside one function.
+bang="$here/linter-bang-test.l1com"
+bang_output="$("$linter" "$bang" 2>&1)"
+bang_status=$?
+rm -f "$bang.l1lint"
+if ! grep -qF "variable 'z~' is declared more than once" <<< "$bang_output"; then
+    echo "MISSING: bang fixture duplicate '~' declaration" >&2
+    failed=1
+fi
+if [ "$bang_status" -ne 1 ]; then
+    echo "error: bang fixture should return 1 (got $bang_status)" >&2
+    failed=1
+fi
+if [ "$(grep -cF 'linter error:' <<< "$bang_output")" -ne 1 ]; then
+    echo "error: bang fixture must report exactly one finding" >&2
+    failed=1
+fi
+
 if [ "$failed" -ne 0 ]; then
     echo "--- linter output ---" >&2
     echo "$output" >&2
+    echo "--- bang fixture output ---" >&2
+    echo "$bang_output" >&2
     exit 1
 fi
 

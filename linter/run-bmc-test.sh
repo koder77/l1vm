@@ -217,6 +217,31 @@ check "trace shows the misaligned offset" "grep -qF 'bmc_bounds_align.al_off = 4
 check "stepless UNKNOWN claims no counterexample" "! grep -qF 'counterexample for bmc_bounds_unknown' <<< \"\$output\""
 rm -f "$bounds.sarif" "$bounds.l1lint"
 
+# 13. Variable type modelling: byte/int16/int32/bool operands are modelled
+# with their type domain, so a divisor declared zero (or false) is proven
+# infeasible; a typed divisor declared non-zero stays silent.
+types="$here/bmc-types.l1com"
+output="$("$linter" -bmc "$types" 2>&1)"
+status=$?
+check "typed div0 FAIL count is exactly 4" "[ \"$(grep -cF 'linter error: solver: division by zero on every feasible path!' <<< \"$output\")\" -eq 4 ]"
+check "byte div0 has file and line" "grep -qF \"file: '$types' line: 26\" <<< \"\$output\""
+check "bool false divisor is proven" "grep -qF \"file: '$types' line: 63\" <<< \"\$output\""
+check "safe typed divisor stays silent" "! grep -qF 'ts_y' <<< \"\$output\""
+check "typed div0 FAILs return 1" "[ \"$status\" -eq 1 ]"
+rm -f "$types.sarif" "$types.l1lint"
+
+# 14. "double" modelling: fp64 variables keep the path precise (an integer
+# division-by-zero after a double declaration is still proven), and a
+# floating division by zero is IEEE-defined and stays silent.
+double="$here/bmc-double.l1com"
+output="$("$linter" -bmc "$double" 2>&1)"
+status=$?
+check "double decl keeps integer div0 provable" "grep -qF \"file: '$double' line: 28\" <<< \"\$output\""
+check "double fixture reports exactly one finding" "[ \"$(grep -cF 'linter error:' <<< \"$output\")\" -eq 1 ]"
+check "floating div by zero stays silent" "! grep -qF 'ds_z' <<< \"\$output\" && ! grep -qF 'df_w' <<< \"\$output\""
+check "double FAIL returns 1" "[ \"$status\" -eq 1 ]"
+rm -f "$double.sarif" "$double.l1lint"
+
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
