@@ -101,9 +101,10 @@ extern S2 ip_is_funcend (U1 *line);
 #define SV_MAX_CASES        256
 #define SV_MAX_UNROLL       8
 #define SV_MAX_QUERIES      5000
-#define SV_MAX_STEPS        20000
-#define SV_MAX_ENV_SLOTS    200000
-#define SV_MAX_LIST         1024
+#define SV_MAX_STEPS        40000
+#define SV_MAX_ENV_SLOTS    400000
+#define SV_MAX_LIST         4096
+#define SV_MAX_NEST         256
 
 #define SV_ESC_NONE         0
 #define SV_ESC_BREAK        1
@@ -221,6 +222,7 @@ struct sv_ctx
     S8 env_slots;
     S8 fresh;
     U1 truncated;
+    S2 nest_depth;                /* current parse/exec recursion depth */
     S2 unroll;
     S8 cur_line;
     U1 *cur_text;
@@ -2714,6 +2716,12 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
     struct sv_node *last = NULL;
 
     (void) stops;
+    if (c->nest_depth >= SV_MAX_NEST)
+    {
+        c->truncated = 1;
+        return (NULL);
+    }
+    c->nest_depth++;
     while (*pos < p->count)
     {
         S2 kind = sv_classify (p->lines[*pos], NULL);
@@ -2738,7 +2746,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                 S2 here = *pos;
 
                 n = sv_new_node (SVN_IF, here);
-                if (n == NULL) { c->truncated = 1; return (first); }
+                if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                 (*pos)++;
                 n->body = sv_parse_block (c, p, pos, SVSTOP_ELSE | SVSTOP_ENDIF);
                 if (*pos < p->count &&
@@ -2759,7 +2767,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                 S2 here = *pos;
 
                 n = sv_new_node (SVN_DO, here);
-                if (n == NULL) { c->truncated = 1; return (first); }
+                if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                 (*pos)++;
                 n->body = sv_parse_block (c, p, pos, SVSTOP_WHILE);
                 if (*pos < p->count &&
@@ -2781,7 +2789,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                      sv_line_has (p->lines[here], "(for - loop)") == 1))
                 {
                     n = sv_new_node (SVN_FOR, here);
-                    if (n == NULL) { c->truncated = 1; return (first); }
+                    if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                     (*pos)++;
                     if (*pos < p->count &&
                         sv_classify (p->lines[*pos], NULL) == SVN_FOR)
@@ -2800,7 +2808,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                 {
                     /* a condition line without a marker: ordinary statement */
                     n = sv_new_node (SVN_STMT, here);
-                    if (n == NULL) { c->truncated = 1; return (first); }
+                    if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                     (*pos)++;
                 }
                 break;
@@ -2810,10 +2818,10 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                 S2 here = *pos;
 
                 n = sv_new_node (SVN_SWITCH, here);
-                if (n == NULL) { c->truncated = 1; return (first); }
+                if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                 (*pos)++;
                 n->cases = (struct sv_case *) calloc (SV_MAX_CASES, sizeof (struct sv_case));
-                if (n->cases == NULL) { c->truncated = 1; return (first); }
+                if (n->cases == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                 while (*pos < p->count)
                 {
                     S2 cls = sv_classify (p->lines[*pos], NULL);
@@ -2846,7 +2854,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
             }
             default:
                 n = sv_new_node (kind, *pos);
-                if (n == NULL) { c->truncated = 1; return (first); }
+                if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
                 (*pos)++;
                 break;
         }
@@ -2864,6 +2872,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
             last = n;
         }
     }
+    c->nest_depth--;
     return (first);
 }
 
@@ -3486,6 +3495,19 @@ static struct sv_list sv_exec_block (struct sv_ctx *c, struct sv_part *p,
 
     memset (&out, 0, sizeof (out));
     cur = in;
+    if (c->nest_depth >= SV_MAX_NEST)
+    {
+        S2 i;
+
+        c->truncated = 1;
+        for (i = 0; i < cur.n; i++)
+        {
+            sv_list_add (c, &out, cur.e[i]);
+        }
+        free (cur.e);
+        return (out);
+    }
+    c->nest_depth++;
 
     for (n = first; n != NULL; n = n->next)
     {
@@ -3660,6 +3682,7 @@ static struct sv_list sv_exec_block (struct sv_ctx *c, struct sv_part *p,
         }
         free (cur.e);
     }
+    c->nest_depth--;
     return (out);
 }
 
