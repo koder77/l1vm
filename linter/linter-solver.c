@@ -2043,9 +2043,44 @@ static void bmc_write_sarif (const char *fname)
         fputs ("        {\"id\": ", f);
         sarif_string (f, (const char *) lv_vcs[i].name);
         fputc ('}', f);
-        if (i + 1 < lv_vc_count) fputc (',', f);
+        if (i + 1 < lv_vc_count) fputs (",\n", f);
     }
+    if (lv_vc_count > 0 && linter_diag_count > 0) fputs (",\n", f);
+    for (i = 0; i < linter_diag_count; i++)
+    {
+        char rule[LV_VC_NAME_MAX];
+
+        snprintf (rule, sizeof (rule), "linter.diag.%d", (int) (i + 1));
+        rule[LV_VC_NAME_MAX - 1] = 0;
+        fputs ("        {\"id\": ", f);
+        sarif_string (f, rule);
+        fputs (", \"name\": \"Linter diagnostic\", "
+               "\"shortDescription\": {\"text\": \"Plain linter diagnostic\"}}", f);
+        if (i + 1 < linter_diag_count) fputs (",\n", f);
+    }
+    if (lv_vc_count > 0 || linter_diag_count > 0) fputc ('\n', f);
     fputs ("      ]}},\n      \"results\": [\n", f);
+
+    /* Plain interval/logic diagnostics have no named VC, but CI consumers
+     * still expect them in SARIF. Emit them first, then solver VCs. */
+    for (i = 0; i < linter_diag_count; i++)
+    {
+        char rule[LV_VC_NAME_MAX];
+        const char *level = "error";
+
+        snprintf (rule, sizeof (rule), "linter.diag.%d", (int) (i + 1));
+        rule[LV_VC_NAME_MAX - 1] = 0;
+        fputs ("        {\"ruleId\": ", f);
+        sarif_string (f, rule);
+        fprintf (f, ",\"level\": \"%s\",\"message\": {\"text\": ", level);
+        sarif_string (f, (const char *) linter_diags[i].msg);
+        fputs ("},\"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ", f);
+        sarif_uri (f, (const char *) linter_diags[i].file);
+        fprintf (f, "},\"region\": {\"startLine\": %d}}}],",
+                 (int) linter_diags[i].line);
+        fputs ("\"properties\": {\"status\": \"FAIL\", \"function\": \"\", \"bound\": -1}}", f);
+        if (i + 1 < linter_diag_count || lv_vc_count > 0) fputs (",\n", f);
+    }
 
     for (i = 0; i < lv_vc_count; i++)
     {
@@ -2080,10 +2115,11 @@ static void bmc_write_sarif (const char *fname)
             }
             fputs ("]}]}]", f);
         }
-        fputs ("}\n", f);
-        if (i + 1 < lv_vc_count) fputc (',', f);
+        fputc ('}', f);
+        if (i + 1 < lv_vc_count) fputs (",\n", f);
     }
 
+    if (lv_vc_count > 0 || linter_diag_count > 0) fputc ('\n', f);
     fputs ("      ]\n    }\n  ]\n}\n", f);
     fclose (f);
 }

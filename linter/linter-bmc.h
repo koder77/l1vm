@@ -61,6 +61,21 @@ extern S8 linter_bmc_vc_pass;
 extern S8 linter_bmc_vc_fail;
 extern S8 linter_bmc_vc_unknown;
 
+/* Plain interval/logic diagnostics captured for SARIF output. */
+#define LINTER_DIAG_MAX 4096
+#define LINTER_DIAG_MSG 512
+#define LINTER_DIAG_FILE (MAXSTRLEN + 1)
+
+struct linter_diag
+{
+    U1 msg[LINTER_DIAG_MSG];
+    U1 file[LINTER_DIAG_FILE];
+    S8 line;
+};
+
+extern struct linter_diag linter_diags[LINTER_DIAG_MAX];
+extern S8 linter_diag_count;
+
 void linter_bmc_config_reset (void);
 
 #endif

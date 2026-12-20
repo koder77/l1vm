@@ -106,6 +106,9 @@ FILE END
 
 - `--sarif`  
   Write `<program>.sarif` with all named VCs, statuses and source locations.
+  Plain interval/logic diagnostics that do not create a named VC are also
+  recorded as `linter.diag.N` results (with `FAIL` status), so a run with
+  `0 named verification condition(s)` still produces a useful report.
 
 - `--unknown-exit=N`  
   Return exit code `N` (0..127) when at least one VC is `UNKNOWN` and no

@@ -45,6 +45,11 @@
 
 #define DEBUG 0
 
+// Route all console output through linter_printf so error messages can be
+// captured for SARIF. Regular messages are passed through unchanged.
+int linter_printf (const char *fmt, ...);
+#define printf linter_printf
+
 // set to one if the exit function call was found
 // will result in an error if it is not found in a program!
 U1 found_exit = 0;
@@ -307,6 +312,177 @@ void print_lint_location (void)
     {
         printf ("file: '%s' line: %lli\n", current_input_file != NULL ? current_input_file : "(unknown)", linenum);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic capture for SARIF: the interval/logic pass reports plain text
+// diagnostics (there are no named VCs for them). Keep a copy of each
+// linter error message together with its source location so bmc_write_sarif
+// can include them as results alongside solver VCs.
+// ---------------------------------------------------------------------------
+struct linter_diag linter_diags[LINTER_DIAG_MAX];
+S8 linter_diag_count = 0;
+U1 linter_last_msg[LINTER_DIAG_MSG];
+S8 linter_last_diag_line = 0;
+U1 linter_last_diag_file[LINTER_DIAG_FILE];
+U1 linter_pending_detail[LINTER_DIAG_MSG];
+
+void linter_diag_add (const char *msg, const char *file, S8 line);
+
+static void linter_diag_trim_newline (U1 *s)
+{
+    size_t n;
+
+    if (s == NULL)
+    {
+        return;
+    }
+    n = strlen ((const char *) s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r'))
+    {
+        s[--n] = 0;
+    }
+}
+
+static void linter_diag_add_detail (const char *text)
+{
+    U1 line[LINTER_DIAG_MSG];
+    U1 joined[LINTER_DIAG_MSG];
+
+    if (text == NULL || *text == '\0')
+    {
+        return;
+    }
+    snprintf ((char *) line, sizeof (line), "%s", text);
+    line[LINTER_DIAG_MSG - 1] = 0;
+    linter_diag_trim_newline (line);
+    if (line[0] == 0)
+    {
+        return;
+    }
+    if (linter_pending_detail[0] != 0)
+    {
+        int pending_len = (int) strlen ((const char *) linter_pending_detail);
+        int line_len = (int) strlen ((const char *) line);
+        int room = LINTER_DIAG_MSG - 1 - pending_len - 3;
+
+        if (room < 0) room = 0;
+        if (line_len > room) line_len = room;
+        snprintf ((char *) joined, sizeof (joined), "%.*s | %.*s",
+                  pending_len, (const char *) linter_pending_detail,
+                  line_len, (const char *) line);
+    }
+    else
+    {
+        snprintf ((char *) joined, sizeof (joined), "%.*s",
+                  LINTER_DIAG_MSG - 1, (const char *) line);
+    }
+    joined[LINTER_DIAG_MSG - 1] = 0;
+    snprintf ((char *) linter_pending_detail, sizeof (linter_pending_detail),
+              "%s", (const char *) joined);
+    linter_pending_detail[LINTER_DIAG_MSG - 1] = 0;
+}
+
+int linter_printf (const char *fmt, ...)
+{
+    va_list ap;
+    va_list ap2;
+    int n;
+    U1 buf[LINTER_DIAG_MSG];
+
+    va_start (ap, fmt);
+    va_copy (ap2, ap);
+    n = vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
+    va_end (ap);
+
+    if (strncmp ((const char *) buf, "linter error", 12) == 0)
+    {
+        U1 msg[LINTER_DIAG_MSG];
+
+        snprintf ((char *) msg, sizeof (msg), "%s", (const char *) buf);
+        msg[LINTER_DIAG_MSG - 1] = 0;
+        linter_diag_trim_newline (msg);
+
+        // Several strict-mode errors print a detail line first and then a bare
+        // "linter error:" marker. Keep that detail in the SARIF message.
+        if (strcmp ((const char *) msg, "linter error:") == 0 &&
+            linter_pending_detail[0] != 0)
+        {
+            snprintf ((char *) linter_last_msg, sizeof (linter_last_msg), "%s",
+                      (const char *) linter_pending_detail);
+        }
+        else if (linter_pending_detail[0] != 0)
+        {
+            int detail_len = (int) strlen ((const char *) linter_pending_detail);
+            int msg_len = (int) strlen ((const char *) msg);
+            int room = LINTER_DIAG_MSG - 1 - detail_len - 2;
+
+            if (room < 0) room = 0;
+            if (msg_len > room) msg_len = room;
+            snprintf ((char *) linter_last_msg, sizeof (linter_last_msg),
+                      "%.*s: %.*s", detail_len,
+                      (const char *) linter_pending_detail,
+                      msg_len, (const char *) msg);
+        }
+        else
+        {
+            snprintf ((char *) linter_last_msg, sizeof (linter_last_msg), "%.*s",
+                      LINTER_DIAG_MSG - 1, (const char *) msg);
+        }
+        linter_last_msg[LINTER_DIAG_MSG - 1] = 0;
+        linter_pending_detail[0] = 0;
+
+        if (file_inside == 1 && file_index >= 0 && file_index < FILES_MAX)
+        {
+            snprintf ((char *) linter_last_diag_file,
+                      sizeof (linter_last_diag_file), "%s",
+                      (const char *) files[file_index].name);
+            linter_last_diag_line = files[file_index].linenum;
+        }
+        else
+        {
+            snprintf ((char *) linter_last_diag_file,
+                      sizeof (linter_last_diag_file), "%s",
+                      current_input_file != NULL ? current_input_file : "(unknown)");
+            linter_last_diag_line = linenum;
+        }
+        linter_last_diag_file[LINTER_DIAG_FILE - 1] = 0;
+        linter_diag_add ((const char *) linter_last_msg,
+                         (const char *) linter_last_diag_file,
+                         linter_last_diag_line);
+    }
+    else if (strncmp ((const char *) buf, "parse_line:", 11) == 0 ||
+             strncmp ((const char *) buf, "parse-line:", 11) == 0 ||
+             strncmp ((const char *) buf, "error:", 6) == 0)
+    {
+        linter_diag_add_detail ((const char *) buf);
+    }
+
+    n = vprintf (fmt, ap2);
+    va_end (ap2);
+    return (n);
+}
+
+void linter_diag_add (const char *msg, const char *file, S8 line)
+{
+    struct linter_diag *d;
+
+    if (msg == NULL || *msg == '\0')
+    {
+        return;
+    }
+    if (linter_diag_count >= LINTER_DIAG_MAX)
+    {
+        return;
+    }
+    d = &linter_diags[linter_diag_count++];
+    snprintf ((char *) d->msg, sizeof (d->msg), "%s", msg);
+    d->msg[LINTER_DIAG_MSG - 1] = 0;
+    linter_diag_trim_newline (d->msg);
+    snprintf ((char *) d->file, sizeof (d->file), "%s",
+              file != NULL ? file : "(unknown)");
+    d->file[LINTER_DIAG_FILE - 1] = 0;
+    d->line = line;
 }
 
 
