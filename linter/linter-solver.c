@@ -5451,17 +5451,6 @@ void linter_solver_file (const char *fname)
     /* Promote interval/logic diagnostics into named VCs before reporting. */
     vc_add_plain_diags ();
 
-    for (S2 dbg_i = 0; dbg_i < lv_vc_count; dbg_i++)
-    {
-        fprintf (stderr, "DBG vc[%d]: name='%s' line=%d status=%d msg='%.60s'\n",
-                 (int) dbg_i, (const char *) lv_vcs[dbg_i].name,
-                 (int) lv_vcs[dbg_i].line, (int) lv_vcs[dbg_i].status,
-                 (const char *) lv_vcs[dbg_i].msg);
-    }
-    fprintf (stderr, "DBG counters: total=%lli pass=%lli fail=%lli unknown=%lli count=%d\n",
-             linter_bmc_vc_total, linter_bmc_vc_pass, linter_bmc_vc_fail,
-             linter_bmc_vc_unknown, (int) lv_vc_count);
-
     if (linter_bmc_cfg.bmc == 1)
     {
         printf ("bmc: %lli named verification condition(s): %lli PASS, %lli FAIL, %lli UNKNOWN (k=%d)\n",

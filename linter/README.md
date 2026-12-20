@@ -117,6 +117,12 @@ FILE END
   Diagnostics are identical either way (the regression suite diffs both
   modes); the flag exists for A/B checks and bisecting cache bugs.
 
+- `--ip-stats`  
+  Print how often the function-summary cache was used (`hit(s)` answered
+  from a cached summary, `stored` summaries cached). Opt-in on purpose:
+  the counters differ between cached and `--no-ip-cache` runs, and the
+  regression suite requires those runs to be byte-identical.
+
 - `--unknown-exit=N`  
   Return exit code `N` (0..127) when at least one VC is `UNKNOWN` and no
   failure was found. Default `0`.

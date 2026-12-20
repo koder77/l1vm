@@ -264,6 +264,7 @@ struct ip_func *ip_funcs = NULL;
 S2 ip_funcs_ind = -1;
 U1 ip_enabled = 1;
 U1 ip_cache_enabled = 1;      // --no-ip-cache turns summary reuse off
+U1 ip_stats = 0;               // --ip-stats prints summary-reuse statistics at exit
 S8 ip_total_lines ALIGN = 0;
 U1 ip_sandbox_active = 0;
 S2 ip_sandbox_depth = 0;
@@ -12171,6 +12172,7 @@ int main (int ac, char *av[])
             printf ("  --trace                print counterexample traces\n");
             printf ("  --sarif                write <program>.sarif\n");
             printf ("  --no-ip-cache          disable function-summary reuse\n");
+            printf ("  --ip-stats             print function-summary reuse statistics\n");
             printf ("  --unknown-exit=N       CI exit code for UNKNOWN VCs (0 = ignore)\n");
             cleanup ();
             exit (0);
@@ -12199,6 +12201,16 @@ int main (int ac, char *av[])
             // sandbox walk. The diagnostics must be identical to a cached
             // run, which is exactly what the regression test checks.
             ip_cache_enabled = 0;
+            ai++;
+            continue;
+        }
+        if (strcmp (av[ai], "--ip-stats") == 0)
+        {
+            // opt-in statistics about the summary reuse. It must stay opt-in:
+            // the regression test requires cached and --no-ip-cache runs to
+            // produce byte-identical output, and the counters differ by
+            // definition between those two runs.
+            ip_stats = 1;
             ai++;
             continue;
         }
@@ -12636,6 +12648,12 @@ int main (int ac, char *av[])
                 if_inside, switch_inside, for_inside, do_inside);
         print_lint_location ();
         ret = 1;
+    }
+
+    if (ip_stats == 1)
+    {
+        printf ("ip: function-summary cache: %lli hit(s), %lli stored\n",
+                ip_cache_hits, ip_cache_stores);
     }
 
     cleanup ();
