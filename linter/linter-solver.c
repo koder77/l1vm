@@ -175,6 +175,10 @@ struct sv_node
     S2 kind;
     S2 line;
     S2 cond_line;
+    /* Marker token of the condition line: NULL means "for" (SVN_FOR) or
+     * "while" (SVN_DO).  Hand-written loops converted from an "if" line or
+     * a "jmpi" back edge carry their own marker here. */
+    const char *cond_marker;
     struct sv_node *next;
     struct sv_node *body;
     struct sv_node *else_body;
@@ -230,6 +234,7 @@ struct sv_ctx
     U1 fname[MAXSTRLEN + 1];    /* preprocessed input file (fallback) */
     U1 cur_file_index;          /* active FILE: region for the current line */
     S2 cur_unroll;              /* current loop unrolling index, -1 = none */
+    S2 bc_ok;                   /* last checked access: offset proven in range */
     U1 cur_func[MAXSTRLEN + 1]; /* function owning the current statement */
     struct sv_part *vc_part;    /* environment used for the active VC */
     struct sv_env *vc_env;
@@ -977,6 +982,39 @@ static void sv_env_havoc_all (struct sv_ctx *c, struct sv_part *p,
     }
 }
 
+/* intr0 opcodes that provably never write a program variable: the print and
+ * delay family and exit. Verified against the VM intr0 dispatch table in
+ * vm/main.c: cases 4 (print_i), 5 (print_d), 6 (print_s), 7 (print_n),
+ * 8 (detime/usleep), 14 (show_st_p), 20 (printf_i), 21 (printf_d),
+ * 22 (print_16), 23 (print_32), 27 (debug) and 255 (exit) only read
+ * registers and print; none assigns to a regi/regd slot. Keeping these
+ * side-effect free is what lets loop unrolling survive a print inside the
+ * loop body - otherwise every print kills the precision and hides
+ * out-of-bounds accesses in the later iterations. All other intrinsics
+ * (input, timers, machine info, thread ops, JIT, ...) may write, so they
+ * still havoc the environment. */
+static U1 sv_intr0_no_write (S2 op)
+{
+    switch (op)
+    {
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+        case 14:
+        case 20:
+        case 21:
+        case 22:
+        case 23:
+        case 27:
+        case 255:
+            return (1);
+        default:
+            return (0);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* expressions                                                               */
 /* ------------------------------------------------------------------------- */
@@ -1540,6 +1578,28 @@ static struct sv_val sv_line_condition (struct sv_ctx *c, struct sv_part *p,
         return (sv_val_unknown ());
     }
 
+    if (strcmp (marker, "jmpi") == 0)
+    {
+        /* "(f :label jmpi)" — the condition operand is the first token
+         * after the opening paren; the token before "jmpi" is the label
+         * name, not a variable.  Anything else stays unmodelled. */
+        if (nt >= 3 && sv_is (toks[0], "(") == 1 &&
+            is_ident_start (toks[1][0]) == 1 &&
+            token_is_keyword (toks[1]) == 0 &&
+            sv_is (toks[2], ":") == 1)
+        {
+            Z3_ast a = sv_lookup (c, p, e, toks[1], &e->precise);
+
+            if (a == NULL)
+            {
+                return (sv_val_unknown ());
+            }
+            return (sv_val_bv (a));
+        }
+        e->precise = 0;
+        return (sv_val_unknown ());
+    }
+
     if (sv_is (toks[m - 1], ")") == 1)
     {
         S2 open = find_open_paren (nt, toks, m - 1);
@@ -1985,10 +2045,11 @@ static S2 sv_struct_trace (struct sv_ctx *c, struct sv_part *p,
 /* Check "prop must hold under pc". SAT means a counterexample exists.
  * p/e describe the part and environment the query belongs to; they are
  * published to c->vc_part/c->vc_env so trace capture can read the
- * modelled variables, and restored afterwards. */
-static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
-                      U1 kind, const char *short_name,
-                      S2 line, Z3_ast pc, Z3_ast prop, const char *msg)
+ * modelled variables, and restored afterwards. Returns the recorded VC
+ * status (LV_VC_PASS, LV_VC_FAIL or LV_VC_UNKNOWN). */
+static U1 vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
+                    U1 kind, const char *short_name,
+                    S2 line, Z3_ast pc, Z3_ast prop, const char *msg)
 {
     struct lv_trace_step steps[LV_VC_TRACE_MAX];
     U1 name[LV_VC_NAME_MAX];
@@ -2083,6 +2144,7 @@ static void vc_check (struct sv_ctx *c, struct sv_part *p, struct sv_env *e,
 
     c->vc_part = saved_part;
     c->vc_env = saved_env;
+    return (status);
 }
 
 /* Legacy diagnostic path, now recorded as a named FAIL verification
@@ -2342,9 +2404,18 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
     dest = op - 1;
     if (sv_is (toks[dest], "]") == 1)
     {
-        /* Array or pointer element write. It may alias any scalar whose
-         * address was taken, so later scalar proofs are no longer sound. */
-        e->precise = 0;
+        /* Array or pointer element write. A store into a declared array
+         * whose byte offset sv_bounds_check just proved to lie inside the
+         * array's bytes stays within the array's own storage and cannot
+         * alias modelled memory; the array content is not modelled, so
+         * the environment stays precise and write-heavy loops keep
+         * unrolling. Any other element write (a pointer store, or an
+         * offset not proven in range) may clobber modelled memory and
+         * marks the path imprecise. */
+        if (c->bc_ok == 0)
+        {
+            e->precise = 0;
+        }
         return;
     }
     if (is_ident_start (toks[dest][0]) == 0)
@@ -2365,12 +2436,33 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
         v = sv_eval (c, p, e, nt, toks, expr_start, expr_end);
         if (v.ok == 0)
         {
+            U1 has_sub = 0;
+            S2 k;
+
+            for (k = expr_start; k <= expr_end; k++)
+            {
+                if (sv_is (toks[k], "[") == 1)
+                {
+                    has_sub = 1;
+                    break;
+                }
+            }
             vi = sv_find_var (p, toks[dest]);
             if (vi >= 0 && p->vars[vi].modeled == 1)
             {
                 e->v[vi] = sv_fresh_var (c, p, e, vi);
             }
-            e->precise = 0;
+            /* A failed read of "base [ idx ]" leaves the destination with
+             * a fresh unconstrained value: a sound over-approximation of
+             * the untracked array content, while every other variable
+             * keeps its exact model. The environment therefore stays
+             * precise in that case, so loops that read array elements can
+             * still be unrolled and proven. Any other unevaluable
+             * expression keeps the conservative imprecise marking. */
+            if (has_sub == 0)
+            {
+                e->precise = 0;
+            }
             return;
         }
         vi = sv_find_var (p, toks[dest]);
@@ -2443,7 +2535,11 @@ static S2 sv_decl_header (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *type_out)
  * element size), so only the offset side is modelable here. The base
  * address is assigned by the assembler and invisible to the linter, so
  * a start + offset overflow is not checked. Accesses inside (unsafe)
- * regions are the program's explicit opt-out and are skipped. */
+ * regions are the program's explicit opt-out and are skipped.
+ * After the check c->bc_ok reports whether the access offset is proven
+ * to lie inside the array's own bytes (a concrete in-range index, or
+ * both the negative and the range query PASS); the element-write path
+ * uses this to keep the environment precise for in-range stores. */
 static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
                              struct sv_env *e, S2 line_idx, S2 nt,
                              U1 toks[][MAXSTRLEN + 1])
@@ -2454,6 +2550,7 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
     S2 close = -1;
     S2 vi;
 
+    c->bc_ok = 0;
     if (p->region_tags != NULL && p->region_tags[line_idx] == SV_REGION_UNSAFE)
     {
         return;
@@ -2523,6 +2620,10 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
         {
             return;
         }
+        /* A concrete offset inside the array's bytes cannot alias
+         * modelled memory; the element-write path relies on this. */
+        c->bc_ok = (idx >= 0 &&
+                    idx <= array_bytes - (S8) p->vars[vi].elem_size) ? 1 : 0;
         if (idx < 0)
         {
             snprintf ((char *) msg, sizeof (msg),
@@ -2562,6 +2663,8 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
         struct sv_val v = sv_eval (c, p, e, nt, toks, open + 1, close - 1);
         U1 name[LV_VC_NAME_MAX];
         U1 msg[192];
+        U1 sneg = 0;
+        U1 srange = 0;
         S8 array_bytes ALIGN =
             p->vars[vi].arr_count * (S8) p->vars[vi].elem_size;
 
@@ -2583,20 +2686,21 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
         snprintf ((char *) msg, sizeof (msg),
                   "byte offset of array '%.100s' may be negative",
                   (const char *) toks[open - 1]);
-        vc_check (c, p, e, LV_VC_BOUNDS, "bounds.neg", (S2) c->cur_line,
-                  e->pc, Z3_mk_bvsge (c->z3, v.ast, sv_num (c, 0)),
-                  (const char *) msg);
+        sneg = vc_check (c, p, e, LV_VC_BOUNDS, "bounds.neg",
+                         (S2) c->cur_line, e->pc,
+                         Z3_mk_bvsge (c->z3, v.ast, sv_num (c, 0)),
+                         (const char *) msg);
 
         snprintf ((char *) msg, sizeof (msg),
                   "byte offset of array '%.100s' may exceed its %lld bytes",
                   (const char *) toks[open - 1],
                   (long long) array_bytes);
-        vc_check (c, p, e, LV_VC_BOUNDS, "bounds.range", (S2) c->cur_line,
-                  e->pc,
-                  Z3_mk_bvsle (c->z3, v.ast,
-                               sv_num (c, array_bytes -
-                                        (S8) p->vars[vi].elem_size)),
-                  (const char *) msg);
+        srange = vc_check (c, p, e, LV_VC_BOUNDS, "bounds.range",
+                           (S2) c->cur_line, e->pc,
+                           Z3_mk_bvsle (c->z3, v.ast,
+                                        sv_num (c, array_bytes -
+                                                 (S8) p->vars[vi].elem_size)),
+                           (const char *) msg);
 
         if (p->vars[vi].elem_size > 1)
         {
@@ -2613,6 +2717,11 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
                           sv_num (c, 0)),
                       (const char *) msg);
         }
+
+        /* Both side queries PASS: the offset provably lies inside the
+         * array's own bytes, so an element store there cannot alias
+         * modelled memory. */
+        c->bc_ok = (sneg == LV_VC_PASS && srange == LV_VC_PASS) ? 1 : 0;
     }
 }
 
@@ -2735,13 +2844,22 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         if (sv_is (sv_tokens[i], "intr0") == 1 ||
             sv_is (sv_tokens[i], "intr1") == 1)
         {
+            S2 op = -1;
+
             if (i >= 2 && is_number_token (sv_tokens[1]) == 1)
             {
-                S2 op = (S2) atoi ((const char *) sv_tokens[1]);
+                op = (S2) atoi ((const char *) sv_tokens[1]);
                 if (op == 255)
                 {
                     e->esc = SV_ESC_RETURN;
                 }
+            }
+            /* side-effect-free intr0 ops (print family, delay, exit) keep
+             * the environment precise; everything else havocs it */
+            if (sv_is (sv_tokens[i], "intr0") == 1 &&
+                sv_intr0_no_write (op) == 1)
+            {
+                return;
             }
             sv_env_havoc_all (c, p, e, 1);
             return;
@@ -2976,6 +3094,323 @@ static struct sv_node *sv_new_node (S2 kind, S2 line)
     return (n);
 }
 
+/* ------------------------------------------------------------------------- */
+/* hand-written loops                                                        */
+/* ------------------------------------------------------------------------- */
+
+/* Label name defined by a label-definition line, or NULL.  Mirrors the
+ * SVN_LABEL classifier exactly: "(name :)" and "(:name)" (the latter
+ * rejects keywords). */
+static U1 *sv_label_def_name (struct sv_part *p, S2 line)
+{
+    S2 nt = tokenize_line (p->lines[line], sv_tokens, SV_MAXTOK);
+
+    if (nt == 4 && sv_is (sv_tokens[2], ":") == 1 &&
+        is_ident_start (sv_tokens[1][0]) == 1)
+    {
+        return (sv_tokens[1]);
+    }
+    if (nt == 4 && sv_is (sv_tokens[1], ":") == 1 &&
+        is_ident_start (sv_tokens[2][0]) == 1 &&
+        token_is_keyword (sv_tokens[2]) == 0)
+    {
+        return (sv_tokens[2]);
+    }
+    return (NULL);
+}
+
+/* Target label name of a jump line.  Accepted forms: "(:label jmp)",
+ * "jmp :label", "(f :label jmpi)" — the name is the token after ":".
+ * Returns NULL when the line holds no jmp/jmpi token or no label target. */
+static U1 *sv_jmp_target_name (struct sv_part *p, S2 line)
+{
+    S2 nt = tokenize_line (p->lines[line], sv_tokens, SV_MAXTOK);
+    S2 i;
+    U1 has_jmp = 0;
+
+    for (i = 0; i < nt; i++)
+    {
+        if (sv_is (sv_tokens[i], "jmp") == 1 ||
+            sv_is (sv_tokens[i], "jmpi") == 1)
+        {
+            has_jmp = 1;
+        }
+    }
+    if (has_jmp == 0)
+    {
+        return (NULL);
+    }
+    for (i = 0; i + 1 < nt; i++)
+    {
+        if (sv_is (sv_tokens[i], ":") == 1 &&
+            is_ident_start (sv_tokens[i + 1][0]) == 1 &&
+            token_is_keyword (sv_tokens[i + 1]) == 0)
+        {
+            return (sv_tokens[i + 1]);
+        }
+    }
+    return (NULL);
+}
+
+/* Number of lines mentioning the bare label token.  The hand-loop
+ * transform only fires when the label is defined once and referenced once
+ * (the back edge), so forward jumps, thread spawns and loadl references
+ * keep the conservative imprecise-label behaviour. */
+static S2 sv_label_ref_lines (struct sv_part *p, U1 *name)
+{
+    S2 i;
+    S2 n = 0;
+
+    for (i = 0; i < p->count; i++)
+    {
+        S2 nt = tokenize_line (p->lines[i], sv_tokens, SV_MAXTOK);
+        S2 k;
+
+        for (k = 0; k < nt; k++)
+        {
+            if (sv_is (sv_tokens[k], (const char *) name) == 1)
+            {
+                n++;
+                break;
+            }
+        }
+    }
+    return (n);
+}
+
+/* True when the jump line is an unconditional "jmp" (no "jmpi" token). */
+static U1 sv_line_is_jmp (struct sv_part *p, S2 line)
+{
+    S2 nt = tokenize_line (p->lines[line], sv_tokens, SV_MAXTOK);
+    S2 i;
+
+    for (i = 0; i < nt; i++)
+    {
+        if (sv_is (sv_tokens[i], "jmpi") == 1)
+        {
+            return (0);
+        }
+    }
+    return (1);
+}
+
+/* Last statement of a node list, or NULL for an empty list. */
+static struct sv_node *sv_list_last (struct sv_node *first)
+{
+    struct sv_node *n = first;
+
+    while (n != NULL && n->next != NULL)
+    {
+        n = n->next;
+    }
+    return (n);
+}
+
+/* Try the IF-wrapped hand-written loop patterns around the current label
+ * window and, on a match, return a structured loop node replacing the
+ * label..IF span:
+ *
+ *   pre-test   (:L)  IF(cond){ body (:L jmp) }        -> SVN_FOR
+ *   post-test  (:L)  body  IF(cond){ (:L jmp) }       -> SVN_DO
+ *
+ * The condition line is the IF line (marker "if"); the loop body excludes
+ * the back-edge jump.  Returns NULL when the pattern does not match; the
+ * caller then keeps the original nodes (labels stay imprecise, which is
+ * sound).  On success *afterp receives the node following the span. */
+static struct sv_node *sv_handloop_if (struct sv_part *p,
+                                       struct sv_node *ifn,
+                                       struct sv_node *lab,
+                                       U1 *lab_name,
+                                       struct sv_node *slice_first,
+                                       struct sv_node *slice_last,
+                                       struct sv_node **afterp)
+{
+    struct sv_node *last;
+    struct sv_node *pred;
+    struct sv_node *loop;
+    U1 *target;
+
+    *afterp = NULL;
+    if (ifn->else_body != NULL || ifn->body == NULL)
+    {
+        return (NULL);
+    }
+    last = sv_list_last (ifn->body);
+    if (last->kind != SVN_JMP || sv_line_is_jmp (p, last->line) == 0)
+    {
+        return (NULL);
+    }
+    target = sv_jmp_target_name (p, last->line);
+    if (target == NULL || strcmp ((const char *) target,
+                                  (const char *) lab_name) != 0)
+    {
+        return (NULL);
+    }
+    if (sv_label_ref_lines (p, lab_name) != 2)
+    {
+        return (NULL);
+    }
+    if (slice_first != NULL && ifn->body != last)
+    {
+        /* post-test with statements before the IF: the IF body must hold
+         * the back edge only, otherwise the flow is not a clean loop */
+        return (NULL);
+    }
+    loop = sv_new_node (slice_first == NULL ? SVN_FOR : SVN_DO, lab->line);
+    if (loop == NULL)
+    {
+        return (NULL);
+    }
+    loop->cond_line = ifn->line;
+    loop->cond_marker = "if";
+    if (slice_first == NULL)
+    {
+        /* pre-test: the loop body is the IF body minus the back edge */
+        if (ifn->body == last)
+        {
+            loop->body = NULL;
+        }
+        else
+        {
+            for (pred = ifn->body; pred->next != last; pred = pred->next)
+                ;
+            pred->next = NULL;
+            loop->body = ifn->body;
+        }
+    }
+    else
+    {
+        /* post-test: the statements between label and IF are the body.
+         * The body chain must end at NULL — the successor of the whole
+         * loop is reached through the loop node's own next pointer. */
+        loop->body = slice_first;
+        slice_last->next = NULL;
+    }
+    *afterp = ifn->next;
+    return (loop);
+}
+
+/* Recognise hand-written loops in one statement list and replace the
+ * supported idioms by structured loop nodes (see sv_handloop_if).  Runs
+ * once per parsed block; nested blocks are handled by the nested
+ * sv_parse_block calls.  Anything that does not match keeps the original
+ * label/jump nodes, whose imprecise-label behaviour stays sound. */
+static void sv_handloop_pass (struct sv_ctx *c, struct sv_part *p,
+                              struct sv_node **headp)
+{
+    struct sv_node *prev = NULL;
+    struct sv_node *n = *headp;
+    struct sv_node *lab = NULL;        /* most recent label node */
+    struct sv_node *lab_prev = NULL;   /* node before lab */
+    struct sv_node *slice_first = NULL;
+    struct sv_node *slice_last = NULL;
+    U1 lab_name[MAXSTRLEN + 1];
+
+    (void) c;
+    lab_name[0] = 0;
+    while (n != NULL)
+    {
+        struct sv_node *next = n->next;
+
+        if (n->kind == SVN_LABEL)
+        {
+            U1 *nm = sv_label_def_name (p, n->line);
+
+            if (nm != NULL)
+            {
+                S2 k;
+
+                for (k = 0; nm[k] != 0 && k < MAXSTRLEN; k++)
+                {
+                    lab_name[k] = nm[k];
+                }
+                lab_name[k] = 0;
+                lab = n;
+                lab_prev = prev;
+                slice_first = NULL;
+                slice_last = NULL;
+            }
+            else
+            {
+                lab = NULL;
+                lab_name[0] = 0;
+            }
+            prev = n;
+            n = next;
+            continue;
+        }
+
+        if (lab != NULL && lab_name[0] != 0)
+        {
+            struct sv_node *after = NULL;
+            struct sv_node *loop = NULL;
+
+            if (n->kind == SVN_IF)
+            {
+                loop = sv_handloop_if (p, n, lab, lab_name,
+                                       slice_first, slice_last, &after);
+            }
+            else if (n->kind == SVN_JMP &&
+                     sv_line_is_jmp (p, n->line) == 0)
+            {
+                /* conditional "(f :L jmpi)" back edge -> post-test loop */
+                U1 *target = sv_jmp_target_name (p, n->line);
+
+                if (target != NULL &&
+                    strcmp ((const char *) target,
+                            (const char *) lab_name) == 0 &&
+                    sv_label_ref_lines (p, lab_name) == 2)
+                {
+                    loop = sv_new_node (SVN_DO, lab->line);
+                    if (loop != NULL)
+                    {
+                        loop->cond_line = n->line;
+                        loop->cond_marker = "jmpi";
+                        loop->body = slice_first;
+                        if (slice_last != NULL)
+                        {
+                            /* body chain ends at NULL; the successor is
+                             * reached through the loop node's next */
+                            slice_last->next = NULL;
+                        }
+                        after = n->next;
+                    }
+                }
+            }
+            if (loop != NULL)
+            {
+                loop->next = after;
+                if (lab_prev != NULL)
+                {
+                    lab_prev->next = loop;
+                }
+                else
+                {
+                    *headp = loop;
+                }
+                n = loop->next;
+                prev = loop;
+                lab = NULL;
+                lab_prev = NULL;
+                slice_first = NULL;
+                slice_last = NULL;
+                continue;
+            }
+        }
+
+        if (lab != NULL && lab_name[0] != 0 && n != lab)
+        {
+            if (slice_first == NULL)
+            {
+                slice_first = n;
+            }
+            slice_last = n;
+        }
+        prev = n;
+        n = next;
+    }
+}
+
 static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                                        S2 *pos, S2 stops)
 {
@@ -3073,10 +3508,19 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
                 }
                 else
                 {
-                    /* a condition line without a marker: ordinary statement */
-                    n = sv_new_node (SVN_STMT, here);
+                    /* New syntax: the condition line is the loop itself,
+                     * no "(for-loop)" marker needed. The body runs until
+                     * the matching (next). */
+                    n = sv_new_node (SVN_FOR, here);
                     if (n == NULL) { c->truncated = 1; c->nest_depth--; return (first); }
+                    n->cond_line = here;
                     (*pos)++;
+                    n->body = sv_parse_block (c, p, pos, SVSTOP_NEXT);
+                    if (*pos < p->count &&
+                        sv_classify (p->lines[*pos], NULL) == SVSTOP_NEXT)
+                    {
+                        (*pos)++;
+                    }
                 }
                 break;
             }
@@ -3139,6 +3583,7 @@ static struct sv_node *sv_parse_block (struct sv_ctx *c, struct sv_part *p,
             last = n;
         }
     }
+    sv_handloop_pass (c, p, &first);
     c->nest_depth--;
     return (first);
 }
@@ -3370,7 +3815,9 @@ static U1 sv_loop_condition (struct sv_ctx *c, struct sv_part *p,
     nt = tokenize_line (p->lines[n->cond_line], sv_tokens, SV_MAXTOK);
     sv_set_line (c, p, n->cond_line);
     v = sv_line_condition (c, p, e, nt, sv_tokens,
-                           n->kind == SVN_DO ? "while" : "for");
+                           n->cond_marker != NULL ? n->cond_marker
+                                                  : (n->kind == SVN_DO ? "while"
+                                                                       : "for"));
     if (v.ok == 1)
     {
         cond = sv_to_bool (c, v);

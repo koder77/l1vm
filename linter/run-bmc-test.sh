@@ -185,9 +185,9 @@ rm -f "$race2.l1lint"
 # the same value the runtime memory_bounds() validates. rg_buf[80] exceeds
 # the 80-byte array's last valid offset 72 (range FAIL); ng_buf[-8] is below
 # zero (neg FAIL); al_buf[4] is misaligned to the 8-byte element (align
-# FAIL); the first access of bmc_bounds_unknown is proven but the element
-# read poisons the environment so the second cannot be tracked (UNKNOWN);
-# bmc_bounds_safe and the (unsafe) region stay silent.
+# FAIL); the element reads of bmc_bounds_unknown leave the offset precisely
+# modelled so the second access stays provable, while an unevaluable index
+# yields an honest UNKNOWN; bmc_bounds_safe and the (unsafe) region stay silent.
 rm -f "$bounds.l1lint" "$bounds.sarif"
 output="$("$linter" -bmc "$bounds" 2>&1)"
 status=$?
@@ -195,14 +195,15 @@ check "out-of-range byte offset is reported" "grep -qF \"linter error: solver: b
 check "range report has file and line" "grep -qF \"file: '$bounds' line: 40\" <<< \"\$output\""
 check "negative byte offset is reported" "grep -qF \"linter error: solver: byte offset of array 'ng_buf' may be negative\" <<< \"\$output\""
 check "misaligned byte offset is reported" "grep -qF \"linter error: solver: byte offset of array 'al_buf' may not be aligned to its 8 byte element\" <<< \"\$output\""
-check "unprovable second access is UNKNOWN" "grep -qF 'bmc_bounds_unknown.bounds.85] UNKNOWN: bounds of the' <<< \"\$output\""
-check "bounds VC totals" "grep -qF '13 PASS, 3 FAIL, 1 UNKNOWN' <<< \"\$output\""
+check "unevaluable index is UNKNOWN" "grep -qF 'bmc_bounds_unknown.bounds.88] UNKNOWN: bounds of the' <<< \"\$output\""
+check "bounds VC totals" "grep -qF '16 PASS, 3 FAIL, 1 UNKNOWN' <<< \"\$output\""
 check "safe access stays silent" "! grep -qF \"sf_buf\" <<< \"\$output\""
 check "unsafe access stays silent" "! grep -qF \"us_buf\" <<< \"\$output\""
 check "bounds FAILs return 1" "[ \"\$status\" -eq 1 ]"
 
 "$linter" -bmc --sarif "$bounds" > /dev/null 2>&1
-check "SARIF records the bounds FAIL VCs" "grep -qF 'bmc_bounds_range.bounds.range.40' \"$bounds.sarif\" && grep -qF 'bmc_bounds_align.bounds.align.70' \"$bounds.sarif\" && grep -qF 'bmc_bounds_unknown.bounds.85' \"$bounds.sarif\""
+check "SARIF records the bounds FAIL VCs" "grep -qF 'bmc_bounds_range.bounds.range.40' \"$bounds.sarif\" && grep -qF 'bmc_bounds_align.bounds.align.70' \"$bounds.sarif\" && grep -qF 'bmc_bounds_unknown.bounds.88' \"$bounds.sarif\""
+check "SARIF proves the access after an element read" "grep -qF 'bmc_bounds_unknown.bounds.range.87' \"$bounds.sarif\""
 
 # --trace must survive the model-carrying bounds queries (a Z3 model
 # use-after-free once crashed exactly this run) and print the concrete
