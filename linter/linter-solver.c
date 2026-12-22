@@ -4508,7 +4508,7 @@ static Z3_ast sv_tail_cmp_ast (struct sv_ctx *c, U1 *op, U1 flip,
     return (Z3_mk_bvsle (c->z3, lhs, rhs));
 }
 
-static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
+static U1 sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
                                 struct sv_node *n, struct sv_env *tail_base)
 {
     U1 op1[MAXSTRLEN + 1];
@@ -4555,11 +4555,11 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     sv_tail_walk (p, n->body, -1, &sc);
     if (sc.bail == 1 || sc.n == 0)
     {
-        return;
+        return (0);
     }
     if (sv_tail_get_cond (p, n, &sc, op1, op2, opstr) == 0)
     {
-        return;
+        return (0);
     }
 
     /* The condition variable (flag of the indirect forms) must not be read
@@ -4582,7 +4582,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         }
         if (m2 < 0)
         {
-            return;
+            return (0);
         }
         if (strcmp (marker, "jmpi") == 0)
         {
@@ -4605,7 +4605,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
                 {
                     if (sc.rec[i].ids[j] == cvar_vi)
                     {
-                        return;
+                        return (0);
                     }
                 }
             }
@@ -4653,12 +4653,12 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     }
     else
     {
-        return;   /* neither operand self-assigns, or both do */
+        return (0); /* neither operand self-assigns, or both do */
     }
     if (p->vars[counter_vi].modeled == 0 ||
         p->vars[counter_vi].is_array == 1)
     {
-        return;
+        return (0);
     }
     strncpy ((char *) counter, (const char *) p->vars[counter_vi].name,
              MAXSTRLEN);
@@ -4684,14 +4684,14 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     {
         if (bound_vi < 0 || bound_vi == counter_vi)
         {
-            return;
+            return (0);
         }
         for (i = 0; i < sc.n; i++)
         {
             if (sc.rec[i].is_assign == 1 &&
                 sc.rec[i].dest_vi == bound_vi)
             {
-                return;   /* bound written inside the body */
+                return (0); /* bound written inside the body */
             }
         }
     }
@@ -4710,17 +4710,17 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     }
     if (nwrite != 1)
     {
-        return;
+        return (0);
     }
     if (sv_tail_step (c, p, tail_base, sc.rec[ci].line, counter,
                       &step) == 0)
     {
-        return;
+        return (0);
     }
     e_ast = tail_base->v[counter_vi];
     if (e_ast == NULL)
     {
-        return;
+        return (0);
     }
 
     /* W = every variable the body assigns (known destinations only). */
@@ -4741,7 +4741,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         {
             if (nvars_w >= SV_TAIL_MAX_VARS)
             {
-                return;
+                return (0);
             }
             wvi[nvars_w++] = sc.rec[i].dest_vi;
         }
@@ -4831,15 +4831,15 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
             }
             if (dflag[found] == 0)
             {
-                return;             /* impure or multi-written offset input */
+                return (0); /* impure or multi-written offset input */
             }
             if (sc.rec[drec[found]].direct == 0)
             {
-                return;
+                return (0);
             }
             if (sc.rec[drec[found]].pos >= sc.rec[i].pos)
             {
-                return;
+                return (0);
             }
         }
     }
@@ -4852,7 +4852,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         bnd_val = strtoll ((const char *) bound, &endptr, 10);
         if (endptr == NULL || *endptr != '\0')
         {
-            return;
+            return (0);
         }
     }
     else
@@ -4863,16 +4863,16 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         bnd_ast = sv_lookup (c, p, tail_base, bound, &pr);
         if (pr == 0 || bnd_ast == NULL)
         {
-            return;
+            return (0);
         }
         if (Z3_get_ast_kind (c->z3, bnd_ast) != Z3_NUMERAL_AST)
         {
-            return;
+            return (0);
         }
         ok64 = (U1) Z3_get_numeral_int64 (c->z3, bnd_ast, &v64);
         if (ok64 == 0)
         {
-            return;
+            return (0);
         }
         bnd_val = (S8) v64;
     }
@@ -4895,7 +4895,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     tail = sv_env_clone (c, p, tail_base);
     if (tail == NULL)
     {
-        return;
+        return (0);
     }
     tail->pc = sv_and (c, tail->pc, cons);
     tail->v[counter_vi] = c_sym;
@@ -4911,6 +4911,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     c->cur_line = saved_line;
     c->cur_text = saved_text;
     c->cur_file_index = saved_file;
+    return (1);
 }
 
 static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
@@ -4984,7 +4985,10 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                     U1 t = sv_branch_possible (c, be, cond, 1);
                     U1 f = sv_branch_possible (c, be, cond, 0);
 
-                    sv_unwind_check (c, p, n, be, cond);
+                    if (tail_base == NULL || t == 0)
+                    {
+                        sv_unwind_check (c, p, n, be, cond);
+                    }
                     if (iter == 0 && t == 0 && f == 1 && be->precise == 1)
                     {
                         sv_report (c, LV_VC_DEAD_LOOP, LV_REASON_SOLVER,
@@ -5058,7 +5062,10 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                     U1 t = sv_branch_possible (c, be, cond, 1);
                     U1 f = sv_branch_possible (c, be, cond, 0);
 
-                    sv_unwind_check (c, p, n, be, cond);
+                    if (tail_base == NULL || t == 0)
+                    {
+                        sv_unwind_check (c, p, n, be, cond);
+                    }
                     if (t == 1)
                     {
                         struct sv_env *tc = sv_env_clone (c, p, be);
@@ -5095,9 +5102,45 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
      * still live on a single path, execute the body once symbolically over
      * the counter's full reachable range. Unrecognised shapes bail out and
      * keep the unwinding UNKNOWN below. */
-    if (tail_base != NULL && c->truncated == 0 && current.n == 1)
     {
-        sv_loop_tail_check (c, p, n, tail_base);
+        S2 tail_handled = 0;
+
+        if (tail_base != NULL && c->truncated == 0 && current.n == 1)
+        {
+            tail_handled = (S2) sv_loop_tail_check (c, p, n, tail_base);
+        }
+        /* If the tail check did not handle a still-live loop that exhausted
+         * the unroll budget, keep the unwinding UNKNOWN (deferred from the
+         * last iteration so a successful tail check can suppress it). */
+        if (tail_base != NULL && tail_handled == 0 && c->truncated == 0 &&
+            current.n > 0)
+        {
+            S2 i;
+
+            for (i = 0; i < current.n; i++)
+            {
+                struct sv_env *be = current.e[i];
+                Z3_ast cond = NULL;
+
+                if (be->esc != SV_ESC_NONE || be->precise == 0)
+                {
+                    continue;
+                }
+                if (sv_loop_condition (c, p, n, be, &cond) == 0)
+                {
+                    continue;
+                }
+                if (sv_branch_possible (c, be, cond, 1) == 1)
+                {
+                    S2 saved_unroll2 = c->cur_unroll;
+
+                    c->cur_unroll = c->unroll - 1;
+                    sv_unwind_check (c, p, n, be, cond);
+                    c->cur_unroll = saved_unroll2;
+                    break;
+                }
+            }
+        }
     }
 
     /* After the unroll bound the remaining state is unknown. */
