@@ -3867,17 +3867,1071 @@ static void sv_unwind_check (struct sv_ctx *c, struct sv_part *p,
     c->cur_unroll = saved_unroll;
 }
 
+/* ------------------------------------------------------------------------- */
+/* loop-range tail check                                                     */
+/* ------------------------------------------------------------------------- */
+
+/* When the unroll budget is exhausted while the loop is still live, execute
+ * the body once symbolically over the counter's full reachable range (loop
+ * condition + monotonic +-1 step) instead of only reporting an unwinding
+ * UNKNOWN. A FAIL there is a genuine violation at some iteration. Unrecognised
+ * shapes bail out to the old UNKNOWN behaviour, so the analysis stays sound.
+ * See the LOOP-RANGE TAIL CHECK plan in TODO.txt. */
+
+#define SV_TAIL_MAX_REC   192
+#define SV_TAIL_MAX_IDS   6
+#define SV_TAIL_MAX_VARS  64
+
+struct sv_tail_rec
+{
+    S2 is_assign;               /* line contains an assignment              */
+    S2 is_access;               /* line contains a declared-array access    */
+    S2 pos;                     /* index of the enclosing top-level node    */
+    S2 direct;                  /* 1 = direct top-level statement           */
+    S2 line;                    /* source line index                        */
+    S2 dest_vi;                 /* assignment destination (-1 = unknown)    */
+    S2 n_ids;                   /* number of identifiers in ids[]           */
+    S2 ids[SV_TAIL_MAX_IDS];    /* identifier var indices (-1 = unknown)    */
+};
+
+struct sv_tail_scan
+{
+    S2 n;
+    S2 bail;
+    struct sv_tail_rec rec[SV_TAIL_MAX_REC];
+};
+
+/* Atomic condition operand: identifier (non-keyword) or number literal. */
+static U1 sv_tail_atomic (U1 *tok)
+{
+    return (((is_ident_start (tok[0]) == 1 &&
+              token_is_keyword (tok) == 0) ||
+             is_number_token (tok) == 1) ? 1 : 0);
+}
+
+/* Find the single comparison operator within toks[start..end]. The operands
+ * are the two tokens immediately before it (RPN "A B <" means "A < B") and
+ * must both be atomic. Only <, <=, >, >= are accepted; ==/!= or several
+ * comparisons cause a bail. Returns the operator position, or -1. */
+static S2 sv_tail_find_cmp (S2 nt, U1 toks[][MAXSTRLEN + 1],
+                            S2 start, S2 end)
+{
+    S2 i;
+    S2 m = -1;
+    S2 ncmp = 0;
+
+    (void) nt;
+    for (i = start; i <= end; i++)
+    {
+        if (sv_is (toks[i], "<") == 1 || sv_is (toks[i], "<=") == 1 ||
+            sv_is (toks[i], ">") == 1 || sv_is (toks[i], ">=") == 1 ||
+            sv_is (toks[i], "==") == 1 || sv_is (toks[i], "!=") == 1)
+        {
+            ncmp++;
+            if (ncmp > 1)
+            {
+                return (-1);
+            }
+            m = i;
+        }
+    }
+    if (ncmp != 1 || m < 0)
+    {
+        return (-1);
+    }
+    if (sv_is (toks[m], "==") == 1 || sv_is (toks[m], "!=") == 1)
+    {
+        return (-1);
+    }
+    if (m - 2 < start)
+    {
+        return (-1);
+    }
+    if (sv_tail_atomic (toks[m - 2]) == 0 ||
+        sv_tail_atomic (toks[m - 1]) == 0)
+    {
+        return (-1);
+    }
+    return (m);
+}
+
+/* Scan one statement line and record assignments and array accesses,
+ * mirroring sv_apply_group (assignment) and sv_bounds_check (access). */
+static void sv_tail_stmt (struct sv_part *p, S2 line, S2 pos, S2 direct,
+                          struct sv_tail_scan *sc)
+{
+    U1 *ln = p->lines[line];
+    S2 nt;
+    S2 i;
+    S2 start;
+    S2 end;
+    S2 op = -1;
+    S2 open = -1;
+    S2 close = -1;
+    struct sv_tail_rec *r;
+
+    /* String literals can hide brackets; keep clear of them. */
+    if (strchr ((const char *) ln, '"') != NULL &&
+        (strchr ((const char *) ln, '[') != NULL ||
+         strchr ((const char *) ln, '=') != NULL))
+    {
+        sc->bail = 1;
+        return;
+    }
+
+    nt = tokenize_line (ln, sv_tokens, SV_MAXTOK);
+    if (nt <= 0)
+    {
+        return;
+    }
+
+    /* First array access "name [ off ]" (mirror of sv_bounds_check). */
+    for (i = 1; i + 1 < nt; i++)
+    {
+        S2 depth;
+        S2 j;
+
+        if (sv_is (sv_tokens[i], "[") != 1 ||
+            is_ident_start (sv_tokens[i - 1][0]) != 1)
+        {
+            continue;
+        }
+        depth = 0;
+        for (j = i; j < nt; j++)
+        {
+            if (sv_is (sv_tokens[j], "[") == 1)
+            {
+                depth++;
+            }
+            else if (sv_is (sv_tokens[j], "]") == 1)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    open = i;
+                    close = j;
+                    break;
+                }
+            }
+        }
+        if (open >= 0)
+        {
+            break;
+        }
+    }
+
+    /* Strip outer parens; the last "=" / ":=" is the assignment operator. */
+    start = 0;
+    end = nt - 1;
+    if (sv_is (sv_tokens[start], "(") == 1 &&
+        find_close_paren (nt, sv_tokens, start) == end)
+    {
+        start++;
+        end--;
+    }
+    if (start <= end)
+    {
+        for (i = start; i <= end; i++)
+        {
+            if (sv_is (sv_tokens[i], ":=") == 1 ||
+                sv_is (sv_tokens[i], "=") == 1)
+            {
+                op = i;
+            }
+        }
+    }
+
+    if (op <= start && open < 0)
+    {
+        return;                     /* nothing to record */
+    }
+    if (sc->n >= SV_TAIL_MAX_REC)
+    {
+        sc->bail = 1;
+        return;
+    }
+    r = &sc->rec[sc->n++];
+    memset (r, 0, sizeof (*r));
+    r->pos = pos;
+    r->direct = direct;
+    r->line = line;
+
+    if (op > start)
+    {
+        S2 dest = op - 1;
+        S2 dest_vi = -1;
+
+        if (sv_is (sv_tokens[dest], "]") == 1)
+        {
+            /* Element write: attribute it to the array/pointer variable. */
+            S2 depth = 0;
+            S2 o2 = -1;
+
+            for (i = dest; i >= 0; i--)
+            {
+                if (sv_is (sv_tokens[i], "]") == 1)
+                {
+                    depth++;
+                }
+                else if (sv_is (sv_tokens[i], "[") == 1)
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        o2 = i;
+                        break;
+                    }
+                }
+            }
+            if (o2 >= 1)
+            {
+                dest_vi = sv_find_var (p, sv_tokens[o2 - 1]);
+            }
+        }
+        else if (is_ident_start (sv_tokens[dest][0]) == 1)
+        {
+            dest_vi = sv_find_var (p, sv_tokens[dest]);
+        }
+        if (sv_is (sv_tokens[dest], "]") == 1 ||
+            is_ident_start (sv_tokens[dest][0]) == 1)
+        {
+            S2 kk;
+
+            r->is_assign = 1;
+            r->dest_vi = dest_vi;
+            for (kk = start; kk <= op - 2; kk++)
+            {
+                if (is_ident_start (sv_tokens[kk][0]) == 1 &&
+                    token_is_keyword (sv_tokens[kk]) == 0 &&
+                    is_number_token (sv_tokens[kk]) == 0)
+                {
+                    if (r->n_ids >= SV_TAIL_MAX_IDS)
+                    {
+                        sc->bail = 1;
+                        return;
+                    }
+                    r->ids[r->n_ids] = sv_find_var (p, sv_tokens[kk]);
+                    r->n_ids++;
+                }
+            }
+        }
+    }
+
+    if (open >= 0 && close >= open + 2)
+    {
+        S2 vi = sv_find_var (p, sv_tokens[open - 1]);
+
+        if (vi >= 0 && p->vars[vi].is_array == 1)
+        {
+            r->is_access = 1;
+            for (i = open + 1; i <= close - 1; i++)
+            {
+                if (sv_is (sv_tokens[i], "[") == 1)
+                {
+                    sc->bail = 1;   /* nested access inside the offset */
+                    return;
+                }
+                if (is_ident_start (sv_tokens[i][0]) == 1 &&
+                    token_is_keyword (sv_tokens[i]) == 0 &&
+                    is_number_token (sv_tokens[i]) == 0)
+                {
+                    if (r->n_ids >= SV_TAIL_MAX_IDS)
+                    {
+                        sc->bail = 1;
+                        return;
+                    }
+                    r->ids[r->n_ids] = sv_find_var (p, sv_tokens[i]);
+                    r->n_ids++;
+                }
+            }
+        }
+    }
+}
+
+/* Walk the whole body node tree, recording assignments and accesses.
+ * pos = index of the enclosing top-level chain node (-1 at the top). */
+static void sv_tail_walk (struct sv_part *p, struct sv_node *n, S2 pos,
+                          struct sv_tail_scan *sc)
+{
+    S2 idx;
+
+    for (idx = 0; n != NULL; n = n->next, idx++)
+    {
+        S2 here = (pos < 0) ? idx : pos;
+
+        switch (n->kind)
+        {
+            case SVN_STMT:
+                sv_tail_stmt (p, n->line, here, (pos < 0) ? 1 : 0, sc);
+                break;
+            case SVN_IF:
+                sv_tail_walk (p, n->body, here, sc);
+                sv_tail_walk (p, n->else_body, here, sc);
+                break;
+            case SVN_DO:
+            case SVN_FOR:
+                sv_tail_walk (p, n->body, here, sc);
+                break;
+            case SVN_SWITCH:
+                {
+                    S2 ci;
+
+                    for (ci = 0; ci < n->ncases; ci++)
+                    {
+                        sv_tail_walk (p, n->cases[ci].body, here, sc);
+                    }
+                }
+                break;
+            case SVN_ASSERT:
+            case SVN_ASSUME:
+            case SVN_BREAK:
+            case SVN_RETURN:
+                break;
+            default:
+                /* JMP, LABEL, NONDET and unknown shapes: unstructured or
+                 * writing — bail out conservatively. */
+                sc->bail = 1;
+                return;
+        }
+        if (sc->bail == 1)
+        {
+            return;
+        }
+    }
+}
+
+/* Extract the loop comparison "op1 OP op2" from the loop condition. Handles
+ * direct comparison condition lines and the jmpi flag indirection
+ * ("(f :L jmpi)" with a single "(cond) f =" assignment in the body).
+ * Returns 1 on success. */
+static S2 sv_tail_get_cond (struct sv_part *p, struct sv_node *n,
+                            struct sv_tail_scan *sc,
+                            U1 *op1, U1 *op2, U1 *opstr)
+{
+    S2 nt;
+    S2 m;
+    S2 i;
+    S2 cnt;
+    S2 only = -1;
+    S2 start;
+    S2 end;
+    S2 aop;
+    S2 flag_vi;
+
+    if (n->cond_line < 0 || n->cond_line >= p->count)
+    {
+        return (0);
+    }
+    nt = tokenize_line (p->lines[n->cond_line], sv_tokens, SV_MAXTOK);
+    if (nt <= 0)
+    {
+        return (0);
+    }
+
+    if (n->cond_marker != NULL &&
+        strcmp (n->cond_marker, "jmpi") == 0)
+    {
+        /* "(f :L jmpi)": resolve the flag through its single body
+         * assignment "(cond) f =". */
+        if (nt < 3 || sv_is (sv_tokens[0], "(") != 1 ||
+            sv_is (sv_tokens[2], ":") != 1 ||
+            is_ident_start (sv_tokens[1][0]) != 1 ||
+            token_is_keyword (sv_tokens[1]) == 1)
+        {
+            return (0);
+        }
+        flag_vi = sv_find_var (p, sv_tokens[1]);
+        if (flag_vi < 0)
+        {
+            return (0);
+        }
+        cnt = 0;
+        for (i = 0; i < sc->n; i++)
+        {
+            if (sc->rec[i].is_assign == 1 &&
+                sc->rec[i].dest_vi == flag_vi)
+            {
+                cnt++;
+                only = i;
+            }
+        }
+        if (cnt != 1)
+        {
+            return (0);
+        }
+        nt = tokenize_line (p->lines[sc->rec[only].line],
+                            sv_tokens, SV_MAXTOK);
+        if (nt <= 0)
+        {
+            return (0);
+        }
+        start = 0;
+        end = nt - 1;
+        if (sv_is (sv_tokens[start], "(") == 1 &&
+            find_close_paren (nt, sv_tokens, start) == end)
+        {
+            start++;
+            end--;
+        }
+        aop = -1;
+        for (i = start; i <= end; i++)
+        {
+            if (sv_is (sv_tokens[i], ":=") == 1 ||
+                sv_is (sv_tokens[i], "=") == 1)
+            {
+                aop = i;
+            }
+        }
+        if (aop <= start)
+        {
+            return (0);
+        }
+        m = sv_tail_find_cmp (nt, sv_tokens, start, aop - 2);
+        if (m < 0)
+        {
+            return (0);
+        }
+        strncpy ((char *) op1, (const char *) sv_tokens[m - 2], MAXSTRLEN);
+        op1[MAXSTRLEN] = '\0';
+        strncpy ((char *) op2, (const char *) sv_tokens[m - 1], MAXSTRLEN);
+        op2[MAXSTRLEN] = '\0';
+        strncpy ((char *) opstr, (const char *) sv_tokens[m], 7);
+        opstr[7] = '\0';
+        return (1);
+    }
+
+    /* Direct comparison condition line. */
+    m = sv_tail_find_cmp (nt, sv_tokens, 0, nt - 1);
+    if (m < 0)
+    {
+        return (0);
+    }
+    strncpy ((char *) op1, (const char *) sv_tokens[m - 2], MAXSTRLEN);
+    op1[MAXSTRLEN] = '\0';
+    strncpy ((char *) op2, (const char *) sv_tokens[m - 1], MAXSTRLEN);
+    op2[MAXSTRLEN] = '\0';
+    strncpy ((char *) opstr, (const char *) sv_tokens[m], 7);
+    opstr[7] = '\0';
+    return (1);
+}
+
+/* Validate the single counter assignment "counter = counter +- X" (or the
+ * commutative "counter = X + counter") and return the concrete step (+-1).
+ * X must resolve to a numeral; anything else bails. Returns 1 on success. */
+static S2 sv_tail_step (struct sv_ctx *c, struct sv_part *p,
+                        struct sv_env *tail_base, S2 line,
+                        U1 *counter, S2 *step_out)
+{
+    U1 *A;
+    U1 *B;
+    U1 *opr;
+    U1 *X;
+    S2 nt;
+    S2 start;
+    S2 end;
+    S2 op = -1;
+    S2 i;
+    S2 sign;
+    S8 xval;
+
+    nt = tokenize_line (p->lines[line], sv_tokens, SV_MAXTOK);
+    if (nt <= 0)
+    {
+        return (0);
+    }
+    start = 0;
+    end = nt - 1;
+    if (sv_is (sv_tokens[start], "(") == 1 &&
+        find_close_paren (nt, sv_tokens, start) == end)
+    {
+        start++;
+        end--;
+    }
+    if (start > end)
+    {
+        return (0);
+    }
+    for (i = start; i <= end; i++)
+    {
+        if (sv_is (sv_tokens[i], ":=") == 1 ||
+            sv_is (sv_tokens[i], "=") == 1)
+        {
+            op = i;
+        }
+    }
+    if (op <= start)
+    {
+        return (0);
+    }
+    /* Destination must be the counter. */
+    if (sv_is (sv_tokens[op - 1], (const char *) counter) != 1)
+    {
+        return (0);
+    }
+    /* Expression range must be exactly "( A B +- )" or "A B +-". */
+    {
+        S2 s = start;
+        S2 e2 = op - 2;
+        S2 cnt = e2 - s + 1;
+
+        if (e2 < s)
+        {
+            return (0);
+        }
+        if (cnt == 5 && sv_is (sv_tokens[s], "(") == 1 &&
+            sv_is (sv_tokens[e2], ")") == 1)
+        {
+            A = sv_tokens[s + 1];
+            B = sv_tokens[s + 2];
+            opr = sv_tokens[s + 3];
+        }
+        else if (cnt == 3)
+        {
+            A = sv_tokens[s];
+            B = sv_tokens[s + 1];
+            opr = sv_tokens[s + 2];
+        }
+        else
+        {
+            return (0);
+        }
+        if (sv_is (opr, "+") == 1)
+        {
+            sign = 1;
+        }
+        else if (sv_is (opr, "-") == 1)
+        {
+            sign = -1;
+        }
+        else
+        {
+            return (0);
+        }
+
+        if (sv_is (A, (const char *) counter) == 1)
+        {
+            X = B;
+        }
+        else if (sv_is (B, (const char *) counter) == 1 && sign == 1)
+        {
+            X = A;
+        }
+        else
+        {
+            return (0);   /* "X - counter" overwrites, it does not increment */
+        }
+        if (sv_is (X, (const char *) counter) == 1)
+        {
+            return (0);   /* counter = counter + counter */
+        }
+
+        if (is_number_token (X) == 1)
+        {
+            char *endptr = NULL;
+
+            xval = strtoll ((const char *) X, &endptr, 10);
+            if (endptr == NULL || *endptr != '\0')
+            {
+                return (0);
+            }
+        }
+        else if (is_ident_start (X[0]) == 1 &&
+                 token_is_keyword (X) == 0)
+        {
+            S2 vix = sv_find_var (p, X);
+            Z3_ast ax;
+            int64_t v64;
+            U1 ok64;
+
+            if (vix < 0)
+            {
+                return (0);
+            }
+            ax = tail_base->v[vix];
+            if (ax == NULL)
+            {
+                return (0);
+            }
+            if (Z3_get_ast_kind (c->z3, ax) != Z3_NUMERAL_AST)
+            {
+                return (0);
+            }
+            ok64 = (U1) Z3_get_numeral_int64 (c->z3, ax, &v64);
+            if (ok64 == 0)
+            {
+                return (0);
+            }
+            xval = (S8) v64;
+        }
+        else
+        {
+            return (0);
+        }
+        *step_out = (S2) (sign * xval);
+        return ((*step_out == 1 || *step_out == -1) ? 1 : 0);
+    }
+}
+
+/* Build "lhs OP rhs" with OP reversed when flip is set (the source condition
+ * had the counter as its right operand, i.e. "rhs OP lhs"). */
+static Z3_ast sv_tail_cmp_ast (struct sv_ctx *c, U1 *op, U1 flip,
+                               Z3_ast lhs, Z3_ast rhs)
+{
+    if (flip == 0)
+    {
+        if (sv_is (op, "<") == 1)
+        {
+            return (Z3_mk_bvslt (c->z3, lhs, rhs));
+        }
+        if (sv_is (op, "<=") == 1)
+        {
+            return (Z3_mk_bvsle (c->z3, lhs, rhs));
+        }
+        if (sv_is (op, ">") == 1)
+        {
+            return (Z3_mk_bvsgt (c->z3, lhs, rhs));
+        }
+        return (Z3_mk_bvsge (c->z3, lhs, rhs));
+    }
+    if (sv_is (op, "<") == 1)
+    {
+        return (Z3_mk_bvsgt (c->z3, lhs, rhs));
+    }
+    if (sv_is (op, "<=") == 1)
+    {
+        return (Z3_mk_bvsge (c->z3, lhs, rhs));
+    }
+    if (sv_is (op, ">") == 1)
+    {
+        return (Z3_mk_bvslt (c->z3, lhs, rhs));
+    }
+    return (Z3_mk_bvsle (c->z3, lhs, rhs));
+}
+
+static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
+                                struct sv_node *n, struct sv_env *tail_base)
+{
+    U1 op1[MAXSTRLEN + 1];
+    U1 op2[MAXSTRLEN + 1];
+    U1 opstr[8];
+    U1 counter[MAXSTRLEN + 1];
+    U1 bound[MAXSTRLEN + 1];
+    S2 v1;
+    S2 v2;
+    S2 counter_vi = -1;
+    S2 bound_vi = -1;
+    S2 self1 = 0;
+    S2 self2 = 0;
+    S2 step = 0;
+    S2 i;
+    S2 j;
+    S2 wi;
+    S2 ci;
+    S2 nwrite;
+    S2 nvars_w = 0;
+    S2 num_bound = 0;
+    S2 found;
+    S8 bnd_val = 0;
+    U1 flip = 0;
+    U1 pr = 1;
+    Z3_ast c_sym;
+    Z3_ast e_ast;
+    Z3_ast bnd_ast = NULL;
+    Z3_ast cons = NULL;
+    struct sv_env *tail;
+    struct sv_list tin;
+    struct sv_list tout;
+    S8 saved_line = c->cur_line;
+    U1 *saved_text = c->cur_text;
+    U1 saved_file = c->cur_file_index;
+    S2 saved_unroll = c->cur_unroll;
+    struct sv_tail_scan sc;
+    S2 wvi[SV_TAIL_MAX_VARS];
+    U1 dflag[SV_TAIL_MAX_VARS];
+    S2 drec[SV_TAIL_MAX_VARS];
+    S2 nt2;
+
+    memset (&sc, 0, sizeof (sc));
+    sv_tail_walk (p, n->body, -1, &sc);
+    if (sc.bail == 1 || sc.n == 0)
+    {
+        return;
+    }
+    if (sv_tail_get_cond (p, n, &sc, op1, op2, opstr) == 0)
+    {
+        return;
+    }
+
+    /* The condition variable (flag of the indirect forms) must not be read
+     * anywhere in the body: it is recomputed by the condition line, which
+     * the tail execution does not run. */
+    {
+        const char *marker = (n->cond_marker != NULL)
+                                 ? n->cond_marker
+                                 : ((n->kind == SVN_DO) ? "while" : "for");
+        S2 m2 = -1;
+        S2 cvar_vi = -2;
+
+        nt2 = tokenize_line (p->lines[n->cond_line], sv_tokens, SV_MAXTOK);
+        for (i = 0; i < nt2; i++)
+        {
+            if (sv_is (sv_tokens[i], marker) == 1)
+            {
+                m2 = i;
+            }
+        }
+        if (m2 < 0)
+        {
+            return;
+        }
+        if (strcmp (marker, "jmpi") == 0)
+        {
+            if (nt2 >= 2 && is_ident_start (sv_tokens[1][0]) == 1 &&
+                token_is_keyword (sv_tokens[1]) == 0)
+            {
+                cvar_vi = sv_find_var (p, sv_tokens[1]);
+            }
+        }
+        else if (m2 >= 1 && is_ident_start (sv_tokens[m2 - 1][0]) == 1 &&
+                 token_is_keyword (sv_tokens[m2 - 1]) == 0)
+        {
+            cvar_vi = sv_find_var (p, sv_tokens[m2 - 1]);
+        }
+        if (cvar_vi >= 0)
+        {
+            for (i = 0; i < sc.n; i++)
+            {
+                for (j = 0; j < sc.rec[i].n_ids; j++)
+                {
+                    if (sc.rec[i].ids[j] == cvar_vi)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Counter = the condition operand the body self-assigns
+     * ("counter = counter +- X"). */
+    v1 = sv_find_var (p, op1);
+    v2 = sv_find_var (p, op2);
+    for (i = 0; i < sc.n; i++)
+    {
+        if (sc.rec[i].is_assign == 0)
+        {
+            continue;
+        }
+        if (sc.rec[i].dest_vi == v1 && v1 >= 0)
+        {
+            for (j = 0; j < sc.rec[i].n_ids; j++)
+            {
+                if (sc.rec[i].ids[j] == v1)
+                {
+                    self1 = 1;
+                }
+            }
+        }
+        else if (sc.rec[i].dest_vi == v2 && v2 >= 0)
+        {
+            for (j = 0; j < sc.rec[i].n_ids; j++)
+            {
+                if (sc.rec[i].ids[j] == v2)
+                {
+                    self2 = 1;
+                }
+            }
+        }
+    }
+    if (self1 == 1 && self2 == 0)
+    {
+        counter_vi = v1;
+    }
+    else if (self2 == 1 && self1 == 0)
+    {
+        counter_vi = v2;
+    }
+    else
+    {
+        return;   /* neither operand self-assigns, or both do */
+    }
+    if (p->vars[counter_vi].modeled == 0 ||
+        p->vars[counter_vi].is_array == 1)
+    {
+        return;
+    }
+    strncpy ((char *) counter, (const char *) p->vars[counter_vi].name,
+             MAXSTRLEN);
+    counter[MAXSTRLEN] = '\0';
+
+    /* Bound = the other operand: a number, or a modelled non-array variable
+     * that the body does not write. */
+    if (counter_vi == v1)
+    {
+        num_bound = (is_number_token (op2) == 1) ? 1 : 0;
+        bound_vi = (num_bound == 0) ? v2 : -1;
+        strncpy ((char *) bound, (const char *) op2, MAXSTRLEN);
+        bound[MAXSTRLEN] = '\0';
+    }
+    else
+    {
+        num_bound = (is_number_token (op1) == 1) ? 1 : 0;
+        bound_vi = (num_bound == 0) ? v1 : -1;
+        strncpy ((char *) bound, (const char *) op1, MAXSTRLEN);
+        bound[MAXSTRLEN] = '\0';
+    }
+    if (num_bound == 0)
+    {
+        if (bound_vi < 0 || bound_vi == counter_vi)
+        {
+            return;
+        }
+        for (i = 0; i < sc.n; i++)
+        {
+            if (sc.rec[i].is_assign == 1 &&
+                sc.rec[i].dest_vi == bound_vi)
+            {
+                return;   /* bound written inside the body */
+            }
+        }
+    }
+
+    /* The counter must be written exactly once in the body: the increment. */
+    nwrite = 0;
+    ci = -1;
+    for (i = 0; i < sc.n; i++)
+    {
+        if (sc.rec[i].is_assign == 1 &&
+            sc.rec[i].dest_vi == counter_vi)
+        {
+            nwrite++;
+            ci = i;
+        }
+    }
+    if (nwrite != 1)
+    {
+        return;
+    }
+    if (sv_tail_step (c, p, tail_base, sc.rec[ci].line, counter,
+                      &step) == 0)
+    {
+        return;
+    }
+    e_ast = tail_base->v[counter_vi];
+    if (e_ast == NULL)
+    {
+        return;
+    }
+
+    /* W = every variable the body assigns (known destinations only). */
+    for (i = 0; i < sc.n; i++)
+    {
+        if (sc.rec[i].is_assign == 0 || sc.rec[i].dest_vi < 0)
+        {
+            continue;
+        }
+        for (wi = 0; wi < nvars_w; wi++)
+        {
+            if (wvi[wi] == sc.rec[i].dest_vi)
+            {
+                break;
+            }
+        }
+        if (wi == nvars_w)
+        {
+            if (nvars_w >= SV_TAIL_MAX_VARS)
+            {
+                return;
+            }
+            wvi[nvars_w++] = sc.rec[i].dest_vi;
+        }
+    }
+
+    /* D = the W members written exactly once, reading only the counter and
+     * non-written variables: their value is a function of the counter alone,
+     * so the first symbolic body execution represents every iteration. */
+    for (wi = 0; wi < nvars_w; wi++)
+    {
+        S2 w = wvi[wi];
+        S2 cnt = 0;
+        S2 rec_i = -1;
+        S2 ok = 1;
+        S2 kk;
+        S2 jj;
+
+        for (i = 0; i < sc.n; i++)
+        {
+            if (sc.rec[i].is_assign == 1 &&
+                sc.rec[i].dest_vi == w)
+            {
+                cnt++;
+                rec_i = i;
+            }
+        }
+        if (cnt != 1)
+        {
+            dflag[wi] = 0;
+            drec[wi] = -1;
+            continue;
+        }
+        for (kk = 0; kk < sc.rec[rec_i].n_ids; kk++)
+        {
+            S2 id = sc.rec[rec_i].ids[kk];
+
+            if (id == counter_vi || id < 0)
+            {
+                continue;
+            }
+            for (jj = 0; jj < nvars_w; jj++)
+            {
+                if (wvi[jj] == id)
+                {
+                    ok = 0;   /* expression reads another written variable */
+                    break;
+                }
+            }
+            if (ok == 0)
+            {
+                break;
+            }
+        }
+        dflag[wi] = ok;
+        drec[wi] = rec_i;
+    }
+
+    /* Every access offset may read only the counter, non-written variables,
+     * and D members; a D member must be written by a direct top-level
+     * statement before the access. */
+    for (i = 0; i < sc.n; i++)
+    {
+        if (sc.rec[i].is_access == 0)
+        {
+            continue;
+        }
+        for (j = 0; j < sc.rec[i].n_ids; j++)
+        {
+            S2 id = sc.rec[i].ids[j];
+
+            if (id == counter_vi || id < 0)
+            {
+                continue;
+            }
+            found = -1;
+            for (wi = 0; wi < nvars_w; wi++)
+            {
+                if (wvi[wi] == id)
+                {
+                    found = wi;
+                    break;
+                }
+            }
+            if (found < 0)
+            {
+                continue;           /* invariant: entry value */
+            }
+            if (dflag[found] == 0)
+            {
+                return;             /* impure or multi-written offset input */
+            }
+            if (sc.rec[drec[found]].direct == 0)
+            {
+                return;
+            }
+            if (sc.rec[drec[found]].pos >= sc.rec[i].pos)
+            {
+                return;
+            }
+        }
+    }
+
+    /* The bound must be a concrete numeral. */
+    if (num_bound == 1)
+    {
+        char *endptr = NULL;
+
+        bnd_val = strtoll ((const char *) bound, &endptr, 10);
+        if (endptr == NULL || *endptr != '\0')
+        {
+            return;
+        }
+    }
+    else
+    {
+        int64_t v64;
+        U1 ok64;
+
+        bnd_ast = sv_lookup (c, p, tail_base, bound, &pr);
+        if (pr == 0 || bnd_ast == NULL)
+        {
+            return;
+        }
+        if (Z3_get_ast_kind (c->z3, bnd_ast) != Z3_NUMERAL_AST)
+        {
+            return;
+        }
+        ok64 = (U1) Z3_get_numeral_int64 (c->z3, bnd_ast, &v64);
+        if (ok64 == 0)
+        {
+            return;
+        }
+        bnd_val = (S8) v64;
+    }
+    bnd_ast = sv_num (c, bnd_val);
+
+    /* Counter range: condition holds, and the monotonic +-1 step reaches
+     * every value between the entry value and the bound. */
+    flip = (counter_vi == v2) ? 1 : 0;
+    c_sym = sv_fresh (c, p, (U1 *) "tail_ctr");
+    cons = sv_tail_cmp_ast (c, opstr, flip, c_sym, bnd_ast);
+    if (step == 1)
+    {
+        cons = sv_and (c, cons, Z3_mk_bvsge (c->z3, c_sym, e_ast));
+    }
+    else
+    {
+        cons = sv_and (c, cons, Z3_mk_bvsle (c->z3, c_sym, e_ast));
+    }
+
+    tail = sv_env_clone (c, p, tail_base);
+    if (tail == NULL)
+    {
+        return;
+    }
+    tail->pc = sv_and (c, tail->pc, cons);
+    tail->v[counter_vi] = c_sym;
+    tail->precise = 1;
+    tail->esc = SV_ESC_NONE;
+
+    memset (&tin, 0, sizeof (tin));
+    sv_list_add (c, &tin, tail);
+    c->cur_unroll = -1;
+    tout = sv_exec_block (c, p, n->body, tin);
+    free (tout.e);
+    c->cur_unroll = saved_unroll;
+    c->cur_line = saved_line;
+    c->cur_text = saved_text;
+    c->cur_file_index = saved_file;
+}
+
 static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                           struct sv_node *n, struct sv_env *e,
                           struct sv_list *cont, struct sv_list *out)
 {
     struct sv_list current;
     struct sv_list final;
+    struct sv_env *tail_base = NULL;
     S2 iter;
     S2 saved_unroll = c->cur_unroll;
 
     memset (&current, 0, sizeof (current));
     memset (&final, 0, sizeof (final));
+    if (linter_bmc_cfg.bmc == 1 &&
+        (n->kind == SVN_FOR || n->kind == SVN_DO) &&
+        e->precise == 1)
+    {
+        /* Entry state for the loop-range tail check (see sv_loop_tail_check). */
+        tail_base = sv_env_clone (c, p, e);
+    }
     {
         struct sv_env *copy = sv_env_clone (c, p, e);
 
@@ -4036,6 +5090,15 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
         current = next;
     }
     c->cur_unroll = saved_unroll;
+
+    /* Loop-range tail check: when the unroll budget ran out with the loop
+     * still live on a single path, execute the body once symbolically over
+     * the counter's full reachable range. Unrecognised shapes bail out and
+     * keep the unwinding UNKNOWN below. */
+    if (tail_base != NULL && c->truncated == 0 && current.n == 1)
+    {
+        sv_loop_tail_check (c, p, n, tail_base);
+    }
 
     /* After the unroll bound the remaining state is unknown. */
     {
