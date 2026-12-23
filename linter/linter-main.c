@@ -2644,13 +2644,20 @@ S2 same_operand_truth (U1 *op)
     return (-1);
 }
 
-void warn_condition_truth (S2 truth, U1 *line)
+void warn_condition_truth (S2 truth, U1 is_if_plus, U1 *line)
 {
     linter_warnings++;
     warn_line_mark (linenum);
     if (truth == 1)
     {
-        printf ("linter error: logical bug: condition is always true, the else branch is dead code!\n");
+        if (is_if_plus == 1)
+        {
+            printf ("linter error: logical bug: condition is always true, the else branch is dead code!\n");
+        }
+        else
+        {
+            printf ("linter error: logical bug: condition is always true, the if body always executes (condition is redundant)!\n");
+        }
     }
     else
     {
@@ -4760,27 +4767,31 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
             // the comparison only uses compile time constants.
             trust = (U1) (cond_stable == 1 || flow_logic_strict == 1);
 
-            if (trust == 1 && cond == 1)
             {
-                f->cond_truth = 1;
-                if (flow_inside_loop () == 0)
+                U1 is_if_plus = (U1) (line_has_token (nt, tokens, "if+") == 1);
+
+                if (trust == 1 && cond == 1)
                 {
-                    warn_condition_truth (1, line);
+                    f->cond_truth = 1;
+                    if (flow_inside_loop () == 0)
+                    {
+                        warn_condition_truth (1, is_if_plus, line);
+                    }
                 }
-            }
-            else if (trust == 1 && (cond == 0 || rc == 2))
-            {
-                f->cond_truth = 0;
-                flow_reachable = 0;
-                flow_dead_branch = 1;
-                if (flow_inside_loop () == 0)
+                else if (trust == 1 && (cond == 0 || rc == 2))
                 {
-                    warn_condition_truth (0, line);
+                    f->cond_truth = 0;
+                    flow_reachable = 0;
+                    flow_dead_branch = 1;
+                    if (flow_inside_loop () == 0)
+                    {
+                        warn_condition_truth (0, is_if_plus, line);
+                    }
                 }
-            }
-            else
-            {
-                f->cond_truth = -1;
+                else
+                {
+                    f->cond_truth = -1;
+                }
             }
 
             if (rc == 2 && trust == 0)
