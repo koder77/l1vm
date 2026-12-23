@@ -4616,10 +4616,13 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         // missing on at least one path.
         flow_missing_return = 0;
         if (flow_reachable == 1 &&
-            strcmp ((const char *) function_name_current, "main") != 0 &&
-            get_return_index (function_name_current) != -1)
+            strcmp ((const char *) function_name_current, "main") != 0)
         {
-            flow_missing_return = 1;
+            S2 ri = get_return_index (function_name_current);
+            if (ri != -1 && return_args[ri].args > 0)
+            {
+                flow_missing_return = 1;
+            }
         }
         /* strict mode: stack/frame integrity at function end */
         if (strict_mode == 1 && flow_reachable == 1 && flow_stack_known == 1 &&
@@ -9258,10 +9261,14 @@ S2 parse_line (U1 *line)
         function_index = get_function_index (name);
         if (function_index == -1)
         {
-            if (func_strict == 1)
+            /* also accept functions collected in the pre-pass (e.g. lib funcs defined later in merged file) */
+            if (ip_find_func (name) == -1)
             {
-                printf ("parse_line: set call function not set: '%s'!\n", name);
-                return (1);
+                if (func_strict == 1)
+                {
+                    printf ("parse_line: set call function not set: '%s'!\n", name);
+                    return (1);
+                }
             }
         }
 
