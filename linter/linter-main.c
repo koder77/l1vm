@@ -4476,6 +4476,30 @@ S2 condition_variable_truth (S2 nt, U1 tokens[][MAXSTRLEN + 1], const char *keyw
 
 void check_heap_leaks_at_return (U1 *line);
 
+void flow_invalidate_shared_globals (void)
+{
+    S8 i ALIGN;
+
+    for (i = 0; i <= vars_ind; i++)
+    {
+        /*
+         * Variables declared in main are globals visible to all threads.
+         * A lock/unlock or thread boundary means another thread may have
+         * changed them, so forget inferred values/ranges.
+         */
+        if (strcmp ((const char *) vars[i].decl_func, "main") == 0)
+        {
+            vars[i].range_known = 0;
+            vars[i].value_known = 0;
+            vars[i].dvalue_known = 0;
+            vars[i].may_zero = 0;
+            vars[i].str_len_known = 0;
+            vars[i].ptr_off_known = 0;
+            vars[i].pointer_null = 0;
+        }
+    }
+}
+
 // Handle structured control flow and label joins. Returns 1 if the line is a
 // pure control line and should not be analyzed further, 0 otherwise.
 U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
@@ -4496,6 +4520,9 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
     U1 has_while = 0;
     U1 has_return = 0;
     U1 has_case = 0;
+    U1 has_globallock = 0;
+    U1 has_globalunlock = 0;
+    U1 has_thread = 0;
     S2 jmp_label = -1;
     U1 is_jmp = 0;
     U1 is_jmpi = 0;
@@ -4520,6 +4547,19 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         if (strcmp ((const char *) tokens[i], "jmp") == 0) is_jmp = 1;
         if (strcmp ((const char *) tokens[i], "jmpi") == 0) is_jmpi = 1;
         if (strcmp ((const char *) tokens[i], "?") == 0) has_case = 1;
+        if (strcmp ((const char *) tokens[i], "globallock") == 0) has_globallock = 1;
+        if (strcmp ((const char *) tokens[i], "globalunlock") == 0) has_globalunlock = 1;
+        if (strcmp ((const char *) tokens[i], "thread") == 0) has_thread = 1;
+        if (strcmp ((const char *) tokens[i], "intr1") == 0)
+        {
+            /* preprocessed macro form: ( <code> ... 0 0 intr1 ) */
+            if (nt > 2)
+            {
+                if (strcmp ((const char *) tokens[1], "0") == 0) has_thread = 1;
+                if (strcmp ((const char *) tokens[1], "6") == 0) has_globallock = 1;
+                if (strcmp ((const char *) tokens[1], "7") == 0) has_globalunlock = 1;
+            }
+        }
     }
 
     // function boundaries reset the intra-procedural analysis
@@ -4611,6 +4651,16 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         ip_vstack_ind = -1;
         ip_vstack_floor = -1;
         return (0);
+    }
+
+    /*
+     * A thread launch or entering a critical section means shared globals
+     * may be changed by another thread. Forget inferred values/ranges so
+     * conditions on globals are not proven with stale single-thread state.
+     */
+    if (has_thread == 1 || has_globallock == 1)
+    {
+        flow_invalidate_shared_globals ();
     }
 
     if (flow_reachable == 0)
