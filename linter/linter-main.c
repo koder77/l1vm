@@ -551,7 +551,7 @@ int linter_printf (const char *fmt, ...)
 
     va_start (ap, fmt);
     va_copy (ap2, ap);
-    n = vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
+    (void) vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
     va_end (ap);
 
     // Diagnostics printed while the interprocedural sandbox runs are captured
@@ -2451,6 +2451,11 @@ struct flow_state
     struct flow_var *v;
     S8 stack_depth ALIGN;
     U1 stack_known;
+    U1 vstack_known;            // value stack snapshot agrees across paths
+    S2 vstack_ind;              // captured ip_vstack_ind
+    S2 vstack_floor;            // captured ip_vstack_floor
+    S2 vstack_count;            // entries above the floor
+    struct int_range *vstack;   // captured ranges above the floor
 };
 
 #define FRAME_IF        1
@@ -2843,14 +2848,49 @@ void free_flow_state (struct flow_state *s)
         free (s->v);
         s->v = NULL;
     }
+    if (s->vstack != NULL)
+    {
+        free (s->vstack);
+        s->vstack = NULL;
+    }
     s->n = 0;
     s->stack_depth = 0;
     s->stack_known = 1;
+    s->vstack_known = 0;
+    s->vstack_count = 0;
 }
 
 S2 capture_flow_state (struct flow_state *s)
 {
     S8 i ALIGN;
+
+    // snapshot the interprocedural value stack so branch/label joins cannot
+    // carry a stpush value from one path into an unrelated stpop on another
+    s->vstack_known = 0;
+    s->vstack = NULL;
+    s->vstack_count = 0;
+    s->vstack_floor = ip_vstack_floor;
+    s->vstack_ind = ip_vstack_ind;
+    if (ip_vstack_ind > ip_vstack_floor)
+    {
+        S2 cnt = (S2) (ip_vstack_ind - ip_vstack_floor);
+        S2 k;
+
+        s->vstack = (struct int_range *) calloc ((size_t) cnt, sizeof (struct int_range));
+        if (s->vstack != NULL)
+        {
+            for (k = 0; k < cnt; k++)
+            {
+                s->vstack[k] = ip_vstack[ip_vstack_floor + 1 + k];
+            }
+            s->vstack_count = cnt;
+            s->vstack_known = 1;
+        }
+    }
+    else
+    {
+        s->vstack_known = 1;
+    }
 
     s->n = vars_ind + 1;
     s->stack_depth = flow_stack_depth;
@@ -2927,6 +2967,49 @@ void restore_flow_state (const struct flow_state *s)
     }
     flow_stack_depth = s->stack_depth;
     flow_stack_known = s->stack_known;
+
+    if (s->vstack_known == 1 && s->vstack_floor == ip_vstack_floor &&
+        s->vstack_count == s->vstack_ind - s->vstack_floor)
+    {
+        S2 k;
+
+        ip_vstack_ind = s->vstack_ind;
+        for (k = 0; k < s->vstack_count; k++)
+        {
+            ip_vstack[ip_vstack_floor + 1 + k] = s->vstack[k];
+        }
+    }
+    else
+    {
+        // no reliable value stack on this path
+        ip_vstack_ind = ip_vstack_floor;
+    }
+}
+
+// 1 when two captured states have identical interprocedural value stacks
+U1 flow_vstack_same (const struct flow_state *a, const struct flow_state *b)
+{
+    S2 k;
+
+    if (a->vstack_known != 1 || b->vstack_known != 1 ||
+        a->vstack_floor != b->vstack_floor ||
+        a->vstack_ind != b->vstack_ind ||
+        a->vstack_count != b->vstack_count)
+    {
+        return (0);
+    }
+    for (k = 0; k < a->vstack_count; k++)
+    {
+        const struct int_range *ra = &a->vstack[k];
+        const struct int_range *rb = &b->vstack[k];
+
+        if (ra->known != rb->known ||
+            (ra->known == 1 && (ra->lo != rb->lo || ra->hi != rb->hi)))
+        {
+            return (0);
+        }
+    }
+    return (1);
 }
 
 // merge the state "b" into the state "a". a and b are not modified.
@@ -3086,6 +3169,22 @@ void merge_flow_states_to_current (const struct flow_state *a, const struct flow
     {
         flow_stack_known = 0;
     }
+
+    // value stack: only keep entries on which both paths agree
+    if (flow_vstack_same (a, b) == 1)
+    {
+        S2 k;
+
+        ip_vstack_ind = a->vstack_ind;
+        for (k = 0; k < a->vstack_count; k++)
+        {
+            ip_vstack[a->vstack_floor + 1 + k] = a->vstack[k];
+        }
+    }
+    else
+    {
+        ip_vstack_ind = ip_vstack_floor;
+    }
 }
 
 // merge a second state into an already captured state (used for label joins)
@@ -3169,6 +3268,12 @@ void merge_into_captured_state (struct flow_state *a, const struct flow_state *b
         {
             a->stack_known = 0;
         }
+    }
+
+    /* value stack: only keep entries on which both paths agree */
+    if (flow_vstack_same (a, b) == 0)
+    {
+        a->vstack_known = 0;
     }
 }
 
@@ -4064,17 +4169,12 @@ S2 refine_condition (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 truth)
         }
     }
 
-    if ((lr.known == 1 || rr.known == 1) && is_ident_start (lop[0]) == 1 &&
+    // the left operand can only be refined against a known right-hand range;
+    // using lr here would compare the variable against its own range
+    if (rr.known == 1 && is_ident_start (lop[0]) == 1 &&
         token_is_keyword (lop) == 0)
     {
-        if (rr.known == 1)
-        {
-            rr_ret = range_refine_compare (lop, tokens[op], rr.lo, rr.hi, truth);
-        }
-        else
-        {
-            rr_ret = range_refine_compare (lop, tokens[op], lr.lo, lr.hi, truth);
-        }
+        rr_ret = range_refine_compare (lop, tokens[op], rr.lo, rr.hi, truth);
         if (rr_ret == 2)
         {
             return (2);
@@ -4380,6 +4480,7 @@ void reset_flow_analysis (void)
     pending_result = 0;
     pending_result_min = 0;
     pending_result_max = -1;
+    ip_vstack_ind = ip_vstack_floor;
     flow_loop_widen = 0;
 }
 
@@ -4661,7 +4762,7 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
      * may be changed by another thread. Forget inferred values/ranges so
      * conditions on globals are not proven with stale single-thread state.
      */
-    if (has_thread == 1 || has_globallock == 1)
+    if (has_thread == 1 || has_globallock == 1 || has_globalunlock == 1)
     {
         flow_invalidate_shared_globals ();
     }
@@ -5095,6 +5196,8 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 if (f->has_then == 0)
                 {
                     f->then_state = cur;
+                    cur.v = NULL;
+                    cur.vstack = NULL;
                     f->has_then = 1;
                 }
                 else
@@ -5142,6 +5245,11 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 merged.n = f->then_state.n;
                 merged.stack_depth = f->then_state.stack_depth;
                 merged.stack_known = f->then_state.stack_known;
+                merged.vstack = f->then_state.vstack;
+                merged.vstack_known = f->then_state.vstack_known;
+                merged.vstack_ind = f->then_state.vstack_ind;
+                merged.vstack_floor = f->then_state.vstack_floor;
+                merged.vstack_count = f->then_state.vstack_count;
                 merge_flow_states_to_current (&f->pre, &merged);
             }
             free_flow_state (&cur);
@@ -5200,6 +5308,9 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 then_state = f->then_state;
                 f->then_state.v = NULL;
                 f->then_state.n = 0;
+                f->then_state.vstack = NULL;
+                f->then_state.vstack_known = 0;
+                f->then_state.vstack_count = 0;
                 have_then = 1;
             }
             else if (f->has_else == 0 && f->cond_truth != 0)
@@ -6909,6 +7020,10 @@ S2 safety_check_line (U1 *line)
             }
 
             // remember the pushed value ranges for later stpop / return
+            // inside a sandbox. In the main pass, stpush belongs to the
+            // analysed program itself and must not be popped by an unrelated
+            // stpop of a library call's return value.
+            if (ip_sandbox_active == 1)
             {
                 S2 go = -1;
                 S2 gc = -1;
