@@ -13,6 +13,7 @@ contracts="$here/bmc-contracts.l1com"
 race="$here/bmc-race.l1com"
 race2="$here/bmc-race2.l1com"
 bounds="$here/bmc-bounds.l1com"
+globals="$here/bmc-globals-test.l1com"
 
 if [ ! -x "$linter" ]; then
     echo "error: linter executable not found: $linter" >&2
@@ -266,6 +267,19 @@ check "satisfiable assumption stays silent" "[ \"$(grep -cF 'assumption can neve
 check "provably safe function stays silent" "! grep -qF 'aq_x' <<< \"\$output\""
 check "constraint FAILs return 1" "[ \"$status\" -eq 1 ]"
 rm -f "$assume.l1lint"
+
+# 9. Global data propagation: top-level array dimensions reach every part,
+# an out-of-range clean index FAILs, while an in-range access and an index
+# tainted by an opaque call stay silent.
+rm -f "$globals.l1lint"
+output="$("$linter" -bmc -k 8 --depth 4 "$globals" 2>&1)"
+status=$?
+rm -f "$globals.l1lint"
+check "global array bounds FAIL is reported" "grep -qF \"linter error: solver: byte offset of array 'g_arr' may exceed its 40 bytes\" <<< \"\$output\""
+check "global array bounds FAIL has file and line" "grep -qF \"file: '$globals' line: 30\" <<< \"\$output\""
+check "exactly one solver error in the globals fixture" "[ \"$(grep -cF 'linter error: solver:' <<< \"$output\")\" -eq 1 ]"
+check "globals VC summary counts the FAIL" "grep -qF 'named verification condition(s): 3 PASS, 1 FAIL, 0 UNKNOWN' <<< \"\$output\""
+check "globals bounds FAIL returns 1" "[ \"$status\" -eq 1 ]"
 
 if [ "$failed" -ne 0 ]; then
     exit 1
