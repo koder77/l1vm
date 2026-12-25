@@ -467,6 +467,8 @@ void clean_code (void)
 	}
 
 	free (code);
+	// cleanup () may run more than once (embedded VM): leave no stale pointer
+	code = NULL;
 }
 
 void clean_data (void)
@@ -480,6 +482,7 @@ void clean_data (void)
 	}
 
 	free (data_global);
+	data_global = NULL;
 }
 
 void clean_threaddata_data (S8 cpu)
@@ -525,7 +528,9 @@ void cleanup (void)
 	    if (JIT_code)
 		{
 			free_jit_code (JIT_code);
-			if (JIT_code) free (JIT_code);
+			free (JIT_code);
+			// cleanup may run more than once (embedded VM)
+			JIT_code = NULL;
 		}
 	#endif
 
@@ -542,7 +547,8 @@ void cleanup (void)
 			clean_threaddata_data (i);
 		}
 
-		if (threaddata) free (threaddata);
+		free (threaddata);
+		threaddata = NULL;
 	}
 
 	pthread_mutex_unlock (&data_mutex);
@@ -558,7 +564,9 @@ void cleanup_hold_data (void)
 	    if (JIT_code)
 		{
 			free_jit_code (JIT_code);
-			if (JIT_code) free (JIT_code);
+			free (JIT_code);
+			// cleanup may run more than once (embedded VM)
+			JIT_code = NULL;
 		}
 	#endif
 
@@ -573,7 +581,8 @@ void cleanup_hold_data (void)
 			clean_threaddata_data (i);
 		}
 
-		if (threaddata) free (threaddata);
+		free (threaddata);
+		threaddata = NULL;
 	}
 	pthread_mutex_unlock (&data_mutex);
 }
@@ -3179,6 +3188,10 @@ if (silent_run == 0)
 
 			// dealloc code
 			free (code);
+			// load_object () can fail before it has allocated the new code. The
+			// exit path then runs cleanup (), which must not find the pointer
+			// to the buffer that was freed here.
+			code = NULL;
 
 			// load new bytecode
 			if (load_object (&cpu[cpuc].data[cpu[cpuc].regi[arg2]], 1) != 0)
