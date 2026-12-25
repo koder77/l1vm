@@ -381,6 +381,18 @@ struct data_info_var
 
 #define MAXOPCODES              61
 
+// Hard upper bounds for the object file loader (vm/load-object.c).
+// They are not a policy: MAX_CODE_SIZE and MAX_DATA_SIZE in settings.h are the
+// limits an operator sets, and they are 0 = "no limit" by default. These bounds
+// only keep a size read from a file inside what the loader can calculate with:
+// the sum of the variable sizes must not overflow S8, and a size must fit into
+// size_t before it goes to calloc (). On a 32 bit machine a larger value would
+// be cut off by calloc () and the loader would write behind a too small buffer.
+#if SIZE_MAX > 0xffffffffU
+#define LOADER_MAX_CODE_SIZE   ((S8) 1 << 40)		// 1 TiB
+#else
+#define LOADER_MAX_CODE_SIZE   ((S8) 0x40000000)	// 1 GiB
+#endif
 // room the loader needs behind a program name: ".l1obj.bz3" and the '\0'
 #define LOADER_NAME_SUFFIX_LEN 11
 

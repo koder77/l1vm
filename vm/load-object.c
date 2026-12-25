@@ -590,6 +590,17 @@ S2 load_object (U1 *name, S2 load_code_only)
 		}
 	}
 
+	// hardening: code is written starting at offset 16, so the buffer must
+	// hold at least one opcode behind that. Refuse a negative or too small size
+	// and one that does not fit into size_t (LOADER_MAX_CODE_SIZE, global.h)
+	// before calloc (): the copy loop below trusts code_size.
+	if (code_size < 17 || code_size > LOADER_MAX_CODE_SIZE)
+	{
+		printf ("ERROR: illegal code_size: %lli!\n", code_size);
+		obj_stream_close ();
+		return (1);
+	}
+
 	code = (U1 *) calloc (code_size, sizeof (U1));
 	if (code == NULL)
 	{
@@ -617,6 +628,12 @@ S2 load_object (U1 *name, S2 load_code_only)
 			return (1);
 		}
 
+		if (i >= code_size)
+		{
+			printf ("error: code buffer overflow while loading opcode!\n");
+			obj_stream_close ();
+			return (1);
+		}
 		code[i] = op;
 		//printf ("offset: %lli OPCODE: %i\n", i, op);
 		i++;
@@ -640,6 +657,12 @@ S2 load_object (U1 *name, S2 load_code_only)
 						obj_stream_close ();
 						return (1);
 					}
+					if (i >= code_size)
+					{
+						printf ("error: code buffer overflow (reg arg)!\n");
+						obj_stream_close ();
+						return (1);
+					}
 					code[i] = byte;
 					i++;
 					break;
@@ -657,6 +680,12 @@ S2 load_object (U1 *name, S2 load_code_only)
 					}
 					quadword = conv_quadword (quadword);
 
+					if (i + 7 >= code_size)
+					{
+						printf ("error: code buffer overflow (quadword arg)!\n");
+						obj_stream_close ();
+						return (1);
+					}
 					bptr = (U1 *) &quadword;
 
 					code[i] = *bptr;
@@ -682,6 +711,12 @@ S2 load_object (U1 *name, S2 load_code_only)
 					if (readsize != 1)
 					{
 						printf ("error: can't load opcode arg!\n");
+						obj_stream_close ();
+						return (1);
+					}
+					if (i >= code_size)
+					{
+						printf ("error: code buffer overflow (all arg)!\n");
 						obj_stream_close ();
 						return (1);
 					}
