@@ -1104,6 +1104,85 @@ static U1 sv_intr0_no_write (S2 op)
     }
 }
 
+/* Effect classes of the intr1 opcodes. intr1 carries the vcpu scheduling,
+ * mutex and thread-local data window intrinsics, and most of them write at
+ * most one operand slot. Verified against the intr1 dispatch table in
+ * vm/main-scheduler.c (the l1vms VM that implements the vcpu intrinsics):
+ *   SV_I1_NOWRITE  provably never assigns to a regi/regd slot: 6
+ *                  (globallock), 7 (globalunlock), 8 (data_local_alloc -
+ *                  fills the thread-local copy; variables still read the
+ *                  global window until 9 switches it), 16 (set exit
+ *                  request), 20 (stop vcpu), 23 (scheduler_max)
+ *   SV_I1_TARGET   assigns to exactly one operand variable: 4 (get_cpu),
+ *                  5 (free_cpus), 17 (check exit request), 19 (vcpu_RUN -
+ *                  the second operand, the vcpu number variable), 22
+ *                  (vcpu_JOIN)
+ *   SV_I1_ESCAPE   stops the current vcpu, no later instruction of this
+ *                  part runs: 21 (vcpu_EXIT), 255 (thread exit)
+ * Everything else (the data window switches 9/10, cpu spawn, bytecode
+ * reload, unknown opcodes, ...) may change the meaning or the value of
+ * arbitrary variables and still havocs the environment. */
+#define SV_I1_HAVOC   0
+#define SV_I1_NOWRITE 1
+#define SV_I1_TARGET  2
+#define SV_I1_ESCAPE  3
+
+static U1 sv_intr1_kind (S2 op)
+{
+    switch (op)
+    {
+        case 4:
+        case 5:
+        case 17:
+        case 19:
+        case 22:
+            return (SV_I1_TARGET);
+        case 6:
+        case 7:
+        case 8:
+        case 16:
+        case 20:
+        case 23:
+            return (SV_I1_NOWRITE);
+        case 21:
+        case 255:
+            return (SV_I1_ESCAPE);
+        default:
+            return (SV_I1_HAVOC);
+    }
+}
+
+/* Operand position of the single variable written by a SV_I1_TARGET opcode:
+ * vcpu_RUN (19) writes its second operand (the vcpu number variable), all
+ * other targeted opcodes write their first operand. */
+static S2 sv_intr1_target_idx (S2 op)
+{
+    return (op == 19 ? 3 : 2);
+}
+
+/* Havoc the single variable an intr1 writes and keep every other modeled
+ * variable precise. The intr1 does not touch the value stack, so the
+ * symbolic stack survives too. When the target operand is not a modeled
+ * variable of this part (a constant, a foreign name, a bare slot), the
+ * written location is unknown and the environment havocs fully to stay
+ * sound. */
+static void sv_env_havoc_target (struct sv_ctx *c, struct sv_part *p,
+                                 struct sv_env *e, U1 *name)
+{
+    S2 vi = sv_find_var (p, name);
+
+    if (vi < 0)
+    {
+        sv_env_havoc_all (c, p, e, 1);
+        return;
+    }
+    if (p->vars[vi].modeled == 1 && p->vars[vi].is_const == 0)
+    {
+        /* sv_fresh_var taints the variable: it clears the clean flag */
+        e->v[vi] = sv_fresh_var (c, p, e, vi);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* expressions                                                               */
 /* ------------------------------------------------------------------------- */
@@ -3185,7 +3264,7 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         }
     }
 
-    /* integer intrinsics: unknown effects (exit terminates the path) */
+    /* integer intrinsics: per-opcode effects (exit terminates the path) */
     for (i = 0; i < nt; i++)
     {
         if (sv_is (sv_tokens[i], "intr0") == 1 ||
@@ -3207,6 +3286,37 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
                 sv_intr0_no_write (op) == 1)
             {
                 return;
+            }
+            /* intr1 ops carry the vcpu scheduling, mutex and data-window
+             * intrinsics; most of them write at most one operand, so the
+             * environment stays precise around scheduling code */
+            if (sv_is (sv_tokens[i], "intr1") == 1)
+            {
+                U1 kind = sv_intr1_kind (op);
+
+                if (kind == SV_I1_NOWRITE)
+                {
+                    return;
+                }
+                if (kind == SV_I1_ESCAPE)
+                {
+                    e->esc = SV_ESC_RETURN;
+                    return;
+                }
+                if (kind == SV_I1_TARGET)
+                {
+                    S2 ti = sv_intr1_target_idx (op);
+
+                    if (ti < nt && is_ident_start (sv_tokens[ti][0]) == 1)
+                    {
+                        sv_env_havoc_target (c, p, e, sv_tokens[ti]);
+                    }
+                    else
+                    {
+                        sv_env_havoc_all (c, p, e, 1);
+                    }
+                    return;
+                }
             }
             sv_env_havoc_all (c, p, e, 1);
             return;
@@ -6445,6 +6555,34 @@ struct sv_shared_access
 
 static U1 sv_race_in_thread_ctx[SV_RACE_PARTS];
 
+/* The preprocessor expands the thread intrinsics to raw intr1 opcodes:
+ * "vcpu_RUN (label, v)" -> "(19 label v 0 intr1)", "globallock (x)" ->
+ * "(6 x 0 0 intr1)", "globalunlock (x)" -> "(7 x 0 0 intr1)" and
+ * "vcpu_JOIN (x)" -> "(22 x 0 0 intr1)". sv_intr1_op returns the opcode
+ * of an expanded intr1 line and -1 for everything else, so the structural
+ * thread analysis also sees programs whose source used the macro forms. */
+static S2 sv_intr1_op (S2 nt, U1 toks[][MAXSTRLEN + 1])
+{
+    S2 i;
+
+    if (nt < 3 || is_number_token (toks[1]) != 1)
+    {
+        return (-1);
+    }
+    for (i = 2; i < nt; i++)
+    {
+        if (sv_is (toks[i], "intr1") == 1)
+        {
+            return (atoi ((const char *) toks[1]));
+        }
+        if (sv_is (toks[i], "intr0") == 1)
+        {
+            return (-1);
+        }
+    }
+    return (-1);
+}
+
 /* Spawn forms: "(label :thread !)", "(label, vcpu :vcpu_RUN !)" and the
  * old syntax "thread (label)". */
 static U1 sv_spawn_label (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *label)
@@ -6471,6 +6609,14 @@ static U1 sv_spawn_label (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *label)
     }
     if (nt >= 3 && sv_is (toks[0], "thread") == 1 &&
         sv_is (toks[1], "(") == 1 && is_ident_start (toks[2][0]) == 1)
+    {
+        strcpy ((char *) label, (const char *) toks[2]);
+        return (1);
+    }
+    /* the expanded "vcpu_RUN (label, v)": the first operand is the label
+     * variable whose loadl mapping names the thread entry */
+    if (sv_intr1_op (nt, toks) == 19 && nt > 2 &&
+        is_ident_start (toks[2][0]) == 1)
     {
         strcpy ((char *) label, (const char *) toks[2]);
         return (1);
@@ -6516,6 +6662,11 @@ static U1 sv_is_join_call (S2 nt, U1 toks[][MAXSTRLEN + 1])
     {
         return (1);
     }
+    /* the expanded "vcpu_JOIN (x)": intr1 op 22 */
+    if (sv_intr1_op (nt, toks) == 22)
+    {
+        return (1);
+    }
     return (0);
 }
 
@@ -6523,6 +6674,7 @@ static U1 sv_is_join_call (S2 nt, U1 toks[][MAXSTRLEN + 1])
 static S2 sv_lock_event (S2 nt, U1 toks[][MAXSTRLEN + 1])
 {
     S2 i;
+    S2 op;
 
     for (i = 0; i < nt; i++)
     {
@@ -6534,6 +6686,17 @@ static S2 sv_lock_event (S2 nt, U1 toks[][MAXSTRLEN + 1])
         {
             return (-1);
         }
+    }
+    /* the expanded forms: intr1 op 6 takes the global mutex, op 7
+     * releases it; both carry the mutex index in their first operand */
+    op = sv_intr1_op (nt, toks);
+    if (op == 6)
+    {
+        return (1);
+    }
+    if (op == 7)
+    {
+        return (-1);
     }
     return (0);
 }

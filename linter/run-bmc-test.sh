@@ -14,6 +14,8 @@ race="$here/bmc-race.l1com"
 race2="$here/bmc-race2.l1com"
 bounds="$here/bmc-bounds.l1com"
 globals="$here/bmc-globals-test.l1com"
+race3="$here/bmc-race3.l1com"
+intr1="$here/bmc-intr1-precision.l1com"
 
 if [ ! -x "$linter" ]; then
     echo "error: linter executable not found: $linter" >&2
@@ -280,6 +282,33 @@ check "global array bounds FAIL has file and line" "grep -qF \"file: '$globals' 
 check "exactly one solver error in the globals fixture" "[ \"$(grep -cF 'linter error: solver:' <<< \"$output\")\" -eq 1 ]"
 check "globals VC summary counts the FAIL" "grep -qF 'named verification condition(s): 3 PASS, 1 FAIL, 0 UNKNOWN' <<< \"\$output\""
 check "globals bounds FAIL returns 1" "[ \"$status\" -eq 1 ]"
+
+# 16. Per-opcode intr1 effects in the state transformer: get_cpu (op 4)
+# writes only its target variable and globallock (op 6) writes none, so
+# the environment stays precise across them and the out-of-range array
+# accesses after them FAIL instead of going silent under a full havoc.
+rm -f "$intr1.l1lint"
+output="$("$linter" -bmc "$intr1" 2>&1)"
+status=$?
+rm -f "$intr1.l1lint"
+check "get_cpu keeps the array offset modelled" "grep -qF \"linter error: solver: byte offset of array 'gc_buf' may exceed its 80 bytes\" <<< \"\$output\""
+check "globallock keeps the array offset modelled" "grep -qF \"linter error: solver: byte offset of array 'gl_buf' may exceed its 80 bytes\" <<< \"\$output\""
+check "intr1 precision FAILs return 1" "[ \"$status\" -eq 1 ]"
+
+# 17. Race analysis on preprocessed programs: the solver sees the
+# expanded intr1 forms - op 19 spawns the loadl-mapped thread entry,
+# op 22 joins - and reports the unlocked shared write in both thread
+# functions plus main's write between spawn and join. The write after
+# the join stays silent (exactly three solver errors).
+rm -f "$race3.l1lint"
+output="$("$linter" -bmc "$race3" 2>&1)"
+status=$?
+rm -f "$race3.l1lint"
+check "expanded vcpu_RUN spawns are analysed for races" "grep -qF \"linter error: solver: data race hazard: shared variable 'counter' is written by thread functions 'wr_a', 'wr_b' without synchronization\" <<< \"\$output\""
+check "expanded-form racing write has file and line" "grep -qF \"file: '$race3' line: 36\" <<< \"\$output\""
+check "main write during expanded-form thread run is reported" "grep -qF \"linter error: solver: shared variable 'counter' is written in main while threads may still run (data race hazard)\" <<< \"\$output\""
+check "write after the expanded join stays silent" "[ \"$(grep -cF 'linter error: solver:' <<< \"$output\")\" -eq 3 ]"
+check "expanded-form race FAILs return 1" "[ \"$status\" -eq 1 ]"
 
 if [ "$failed" -ne 0 ]; then
     exit 1
