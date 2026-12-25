@@ -203,7 +203,12 @@ static void obj_stream_close (void)
 // read a little endian 32 bit integer from the buffer
 static S4 bz3_read_s32 (const U1 *buffer)
 {
-	return ((S4) buffer[0] | ((S4) buffer[1] << 8) | ((S4) buffer[2] << 16) | ((S4) buffer[3] << 24));
+	// hardening: build the value unsigned. Shifting a byte >= 0x80 by 24 bits as
+	// a signed int is undefined behaviour. A value with the high bit set still
+	// reads as negative, and the callers refuse negative sizes.
+	uint32_t val = (uint32_t) buffer[0] | ((uint32_t) buffer[1] << 8) | ((uint32_t) buffer[2] << 16) | ((uint32_t) buffer[3] << 24);
+
+	return ((S4) val);
 }
 
 // load the uncompressed data of a bzip3 packed file into RAM
