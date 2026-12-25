@@ -561,7 +561,7 @@ static S2 verify_code (void)
 	return (0);
 }
 
-S2 load_object (U1 *name, S2 load_code_only)
+static S2 load_object_file (U1 *name, S2 load_code_only)
 {
 	FILE *fptr;
 	U1 objname[512];
@@ -1341,4 +1341,41 @@ S2 load_object (U1 *name, S2 load_code_only)
 	}
 	obj_stream_close ();
 	return (0);
+}
+
+// hardening: load_object_file () writes code_size and data_mem_size while it
+// reads the file, before it has checked them and before the buffers of these
+// sizes exist. The cleanup functions of the VM clear code and data_global by
+// these sizes. After a refused file they must still belong to the buffers:
+// the embedded VM can load a second program while the first one is in memory.
+S2 load_object (U1 *name, S2 load_code_only)
+{
+	U1 *old_code = code;
+	U1 *old_data_global = data_global;
+	S8 old_code_size ALIGN = code_size;
+	S8 old_data_mem_size ALIGN = data_mem_size;
+	S2 ret;
+
+	ret = load_object_file (name, load_code_only);
+	if (ret != 0)
+	{
+		if (code == NULL)
+		{
+			code_size = 0;
+		}
+		else if (code == old_code)
+		{
+			code_size = old_code_size;
+		}
+
+		if (data_global == NULL)
+		{
+			data_mem_size = 0;
+		}
+		else if (data_global == old_data_global)
+		{
+			data_mem_size = old_data_mem_size;
+		}
+	}
+	return (ret);
 }
