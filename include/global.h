@@ -381,6 +381,9 @@ struct data_info_var
 
 #define MAXOPCODES              61
 
+// room the loader needs behind a program name: ".l1obj.bz3" and the '\0'
+#define LOADER_NAME_SUFFIX_LEN 11
+
 
 #if ! JIT_COMPILER
 struct opcode

@@ -391,7 +391,6 @@ S2 load_object (U1 *name, S2 load_code_only)
 	char *home;
 
 	S4 slen;
-	S4 sandbox_root_len;
 	U1 object_packed = 0;
 	U1 object_root = 0;
 
@@ -420,14 +419,22 @@ S2 load_object (U1 *name, S2 load_code_only)
 	U1 *objbuffer = NULL;
 	S8 objsize = 0;
 
-	slen = strlen_safe ((const char *) name, MAXLINELEN);
-	if (slen > 506)
+	// hardening: objname must hold name + ".l1obj.bz3" + '\0', so the longest
+	// name has sizeof (objname) - LOADER_NAME_SUFFIX_LEN = 501 characters.
+	// strlen_safe () returns 0 for a string that has no '\0' inside its limit,
+	// so it reports an over-long name as an empty one and can not be used for
+	// this check: measure with strnlen () and refuse a name that does not fit.
+	if (name == NULL)
+	{
+		printf ("ERROR: no filename!\n");
+		return (1);
+	}
+	slen = (S4) strnlen ((const char *) name, sizeof (objname) - LOADER_NAME_SUFFIX_LEN + 1);
+	if (slen > (S4) (sizeof (objname) - LOADER_NAME_SUFFIX_LEN))
 	{
 		printf ("ERROR: filename too long!\n");
 		return (1);
 	}
-
-	sandbox_root_len = strlen_safe ((const char *) name, MAXLINELEN);
 
 	strcpy ((char *) objname, (const char *) name);
 	strcat ((char *) objname, ".l1obj");
@@ -445,13 +452,22 @@ S2 load_object (U1 *name, S2 load_code_only)
 		if (fptr == NULL)
 		{
 			// check if program is in SANDBOX_ROOT directory
-			if (sandbox_root_len + slen + 4 + 10 > 511)
+			home = get_home ();
+			if (home == NULL)
+			{
+				// hardening: HOME is not set, there is no sandbox root to search
+				printf ("ERROR: can't open object file '%s.l1obj': not found here and HOME is not set!\n", name);
+				return (1);
+			}
+
+			// hardening: full_path must hold home + SANDBOX_ROOT + "prog/" + name
+			// + ".l1obj.bz3" + '\0'. HOME comes from the environment: check it.
+			if (strlen (home) + strlen (SANDBOX_ROOT) + strlen ("prog/") + slen + LOADER_NAME_SUFFIX_LEN > sizeof (full_path))
 			{
 				printf ("ERROR: filename or sandbox root too long!\n");
 				return (1);
 			}
 
-			home = get_home ();
 			strcpy ((char *) full_path, (const char *) home);
 			strcat ((char *) full_path, SANDBOX_ROOT);
 			strcat ((char *) full_path, (const char *) "prog/");
