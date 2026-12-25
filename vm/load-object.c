@@ -434,6 +434,11 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 	return (0);
 }
 
+// code_insn_start[i] is 1 if an instruction of the loaded program begins at
+// code[i]. code_size + 1 bytes; the last one stands for the end of the code.
+// Allocated by verify_code () at every load, freed by the VM with the code.
+U1 *code_insn_start = NULL;
+
 // length in bytes of the instruction with opcode op as it is stored in code[]:
 // the opcode byte plus its arguments. Must match the copy loop in load_object ().
 static S8 instruction_len (U1 op)
@@ -468,9 +473,10 @@ static S8 instruction_len (U1 op)
 // bounds. loadl puts its label into a register, from where jmpa, jsra or a
 // thread start use it. So every label must be the start of an instruction, or
 // the end of the code, where the rts guard written by load_object () sits.
-// Not covered: a jump target the program computes at run time. jmpa, jsra and
-// the start address of a new thread (interrupt 1: 0, in L1VMS also 19) take a
-// register value; that needs a check in the VM, not here.
+// A jump target the program computes at run time can not be checked here:
+// jmpa, jsra and the start address of a new thread (interrupt 1: 0, in L1VMS
+// also 19) take a register value. For them the table of instruction starts
+// stays in code_insn_start, and the VM asks it with IS_INSN_START ().
 // returns 0 if the code is ok, 1 on error
 static S2 verify_code (void)
 {
@@ -481,6 +487,10 @@ static S2 verify_code (void)
 	S8 target ALIGN;
 	S4 j;
 	S2 ret = 0;
+
+	// the table of the program loaded before, if any (code hot reload)
+	free (code_insn_start);
+	code_insn_start = NULL;
 
 	start = (U1 *) calloc (code_size + 1, sizeof (U1));
 	if (start == NULL)
@@ -542,8 +552,13 @@ static S2 verify_code (void)
 		i = i + instruction_len (op);
 	}
 
-	free (start);
-	return (ret);
+	if (ret != 0)
+	{
+		free (start);
+		return (1);
+	}
+	code_insn_start = start;
+	return (0);
 }
 
 S2 load_object (U1 *name, S2 load_code_only)

@@ -47,6 +47,7 @@ S8 stack_size ALIGN = STACKSIZE;		// stack size added to data size when dumped t
 
 // code
 U1 *code = NULL;
+extern U1 *code_insn_start;		// vm/load-object.c
 
 // data
 U1 *data_global = NULL;
@@ -469,6 +470,9 @@ void clean_code (void)
 	free (code);
 	// cleanup () may run more than once (embedded VM): leave no stale pointer
 	code = NULL;
+
+	free (code_insn_start);
+	code_insn_start = NULL;
 }
 
 void clean_data (void)
@@ -2804,6 +2808,17 @@ if (silent_run == 0)
 				break;
 			}
 
+			// the new thread starts to run at arg2, a value from a register:
+			// it must be the start of an instruction
+			if (! IS_INSN_START (arg2))
+			{
+				printf ("ERROR: can't start new CPU core: illegal start address %lli!\n", arg2);
+				PRINT_EPOS();
+				FREE_MEM();
+				loop_stop ();
+				pthread_exit ((void *) 1);
+			}
+
             // search for a free CPU core
             // if none free found set new_cpu to -1, to indicate all CPU cores are used!!
             cpu[cpuc].new_cpu = -1;
@@ -3186,7 +3201,10 @@ if (silent_run == 0)
 
 			arg2 = code[ep + 2];
 
-			// dealloc code
+			// dealloc code, and the table that describes it: if the load
+			// fails, cleanup () finds no code and would not free the table
+			free (code_insn_start);
+			code_insn_start = NULL;
 			free (code);
 			// load_object () can fail before it has allocated the new code. The
 			// exit path then runs cleanup (), which must not find the pointer
@@ -3299,6 +3317,17 @@ if (silent_run == 0)
 				if (cpu[cpuc].regi[arg2] == 0)
 				{
 					printf ("ERROR: can't start new virtual CPU core! ep: 0!\n");
+					PRINT_EPOS();
+					FREE_MEM();
+					loop_stop ();
+					pthread_exit ((void *) 1);
+				}
+
+				// the new virtual CPU starts to run at a value from a register:
+				// it must be the start of an instruction
+				if (! IS_INSN_START (cpu[cpuc].regi[arg2]))
+				{
+					printf ("ERROR: can't start new virtual CPU core: illegal start address %lli!\n", cpu[cpuc].regi[arg2]);
 					PRINT_EPOS();
 					FREE_MEM();
 					loop_stop ();
@@ -3726,7 +3755,8 @@ if (silent_run == 0)
 	ep = cpu[cpuc].ep;
 	arg1 = code[ep + 1];
 
-	if (cpu[cpuc].regi[arg1] >= 16 && cpu[cpuc].regi[arg1] < code_size)
+	// the target comes from a register: it must be the start of an instruction
+	if (IS_INSN_START (cpu[cpuc].regi[arg1]))
 	{
 		cpu[cpuc].eoffs = 0;
 		cpu[cpuc].ep = cpu[cpuc].regi[arg1];
@@ -3789,7 +3819,8 @@ if (silent_run == 0)
 		pthread_exit ((void *) 1);
 	}
 
-	if (cpu[cpuc].regi[arg1] >= 16 && cpu[cpuc].regi[arg1] < code_size)
+	// the target comes from a register: it must be the start of an instruction
+	if (IS_INSN_START (cpu[cpuc].regi[arg1]))
 	{
 		cpu[cpuc].jumpstack_ind++;
 		cpu[cpuc].jumpstack[cpu[cpuc].jumpstack_ind] = ep + 2;

@@ -399,6 +399,11 @@ struct data_info_var
 #define LOADER_CODE_GUARD      16
 // room the loader needs behind a program name: ".l1obj.bz3" and the '\0'
 #define LOADER_NAME_SUFFIX_LEN 11
+// 1 if an instruction of the loaded program begins at code[addr]. For a jump
+// target the VM takes from a register at run time (jmpa, jsra, thread start):
+// the loader can check only the labels that stand in the code.
+// code_insn_start is written by load_object (), see verify_code ().
+#define IS_INSN_START(addr)    ((addr) >= 16 && (addr) < code_size && code_insn_start != NULL && code_insn_start[(addr)] == 1)
 
 
 #if ! JIT_COMPILER

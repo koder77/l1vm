@@ -39,6 +39,7 @@ S8 stack_size ALIGN = STACKSIZE;		// stack size added to data size when dumped t
 
 // code
 U1 *code = NULL;
+extern U1 *code_insn_start;		// vm/load-object.c
 
 // data
 U1 *data_global = NULL;
@@ -392,6 +393,9 @@ void clean_code (void)
 	free (code);
 	// cleanup () may run more than once (embedded VM): leave no stale pointer
 	code = NULL;
+
+	free (code_insn_start);
+	code_insn_start = NULL;
 }
 
 void clean_data (void)
@@ -2564,6 +2568,17 @@ S2 run (void *arg)
 			arg2 = code[ep + 2];
 			arg2 = regi[arg2];
 
+			// the new thread starts to run at arg2, a value from a register:
+			// it must be the start of an instruction
+			if (! IS_INSN_START (arg2))
+			{
+				printf ("ERROR: can't start new CPU core: illegal start address %lli!\n", arg2);
+				PRINT_EPOS();
+				free (jumpoffs);
+				loop_stop ();
+				pthread_exit ((void *) 1);
+			}
+
             // search for a free CPU core
             // if none free found set new_cpu to -1, to indicate all CPU cores are used!!
             new_cpu = -1;
@@ -2902,7 +2917,10 @@ S2 run (void *arg)
 			// do code hot reload from bytecode
 			arg2 = code[ep + 2];
 
-			// dealloc code
+			// dealloc code, and the table that describes it: if the load
+			// fails, cleanup () finds no code and would not free the table
+			free (code_insn_start);
+			code_insn_start = NULL;
 			free (code);
 			// load_object () can fail before it has allocated the new code. The
 			// exit path then runs cleanup (), which must not find the pointer
@@ -3068,7 +3086,8 @@ S2 run (void *arg)
 	#endif
 	arg1 = code[ep + 1];
 
-	if (regi[arg1] >= 16 && regi[arg1] < code_size)
+	// the target comes from a register: it must be the start of an instruction
+	if (IS_INSN_START (regi[arg1]))
 	{
 		eoffs = 0;
 		ep = regi[arg1];
@@ -3129,7 +3148,8 @@ S2 run (void *arg)
 		pthread_exit ((void *) 1);
 	}
 
-	if (regi[arg1] >= 16 && regi[arg1] < code_size)
+	// the target comes from a register: it must be the start of an instruction
+	if (IS_INSN_START (regi[arg1]))
 	{
 		jumpstack_ind++;
 		jumpstack[jumpstack_ind] = ep + 2;
