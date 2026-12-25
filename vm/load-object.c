@@ -946,9 +946,32 @@ S2 load_object (U1 *name, S2 load_code_only)
 		return (1);
 	}
 
-	data_size = conv_quadword (quadword);
+	quadword = conv_quadword (quadword);
+
+	// hardening: data_size is the number of bytes the assembler wrote into the
+	// data section. The loader reads the variables by their data info sizes and
+	// does not need it, but the embedded VM hands it to the host program
+	// (l1vm_get_global_data_size ()): refuse a value that can not be a size.
+	if (quadword < 0 || quadword > LOADER_MAX_DATA_SIZE)
+	{
+		printf ("ERROR: illegal data_size: %lli!\n", quadword);
+		obj_stream_close ();
+		return (1);
+	}
+	data_size = quadword;
 
 	// printf ("data size: (data only) %lli\n", data_size);
+
+	// hardening: the data buffer holds the variables and one stack per CPU
+	// core. A stack size or core count below 1 (-S, -C options, or set by the
+	// host of the embedded VM) made the buffer smaller than the variables, and
+	// the loader wrote past it.
+	if (stack_size < 1 || max_cpu < 1 || stack_size > LOADER_MAX_DATA_SIZE / max_cpu)
+	{
+		printf ("ERROR: illegal stack size: %lli, or CPU cores: %lli!\n", stack_size, max_cpu);
+		obj_stream_close ();
+		return (1);
+	}
 
 	data_mem_size = data_mem_size + (stack_size * max_cpu);
 

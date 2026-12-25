@@ -4202,7 +4202,7 @@ int l1vm_run_program (char *program_name, int ac, char *av[])
 				                {
 									// set max cpu cores flag...
 									max_cpu = atoi (av[i + 1]);
-									if (max_cpu == 0)
+									if (max_cpu < 1)
 									{
 										printf ("ERROR: max_cpu less than 1 core!\n");
 										cleanup ();
@@ -4219,7 +4219,7 @@ int l1vm_run_program (char *program_name, int ac, char *av[])
 									// set max cpu cores flag...
 									// EDIT T
 								    max_virtcpu = atoi (av[i + 1]);
-									if (max_virtcpu == 0)
+									if (max_virtcpu < 1)
 									{
 										printf ("ERROR: max_virtcpu less than 1 core!\n");
 										cleanup ();
@@ -4235,9 +4235,9 @@ int l1vm_run_program (char *program_name, int ac, char *av[])
 				                {
 									// set max stack size flag...
 									stack_size = atoi (av[i + 1]);
-									if (stack_size == 0)
+									if (stack_size < 1)
 									{
-										printf ("ERROR: stack size is 0!\n");
+										printf ("ERROR: stack size less than 1!\n");
 										cleanup ();
 										exit (1);
 									}
@@ -4492,7 +4492,7 @@ int main (int ac, char *av[])
 				                {
 									// set max cpu cores flag...
 									max_cpu = atoi (av[i + 1]);
-									if (max_cpu == 0)
+									if (max_cpu < 1)
 									{
 										printf ("ERROR: max_cpu less than 1 core!\n");
 										cleanup ();
@@ -4509,7 +4509,7 @@ int main (int ac, char *av[])
 									// set max cpu cores flag...
 									// EDIT T
 								    max_virtcpu = atoi (av[i + 1]);
-									if (max_virtcpu == 0)
+									if (max_virtcpu < 1)
 									{
 										printf ("ERROR: max_virtcpu less than 1 core!\n");
 										cleanup ();
@@ -4525,9 +4525,9 @@ int main (int ac, char *av[])
 				                {
 									// set max stack size flag...
 									stack_size = atoi (av[i + 1]);
-									if (stack_size == 0)
+									if (stack_size < 1)
 									{
-										printf ("ERROR: stack size is 0!\n");
+										printf ("ERROR: stack size less than 1!\n");
 										cleanup ();
 										exit (1);
 									}
@@ -4541,9 +4541,9 @@ int main (int ac, char *av[])
 				                {
 									// set max local data flag...
 									local_data_max = atoi (av[i + 1]);
-									if (stack_size == 0)
+									if (local_data_max < 1)
 									{
-										printf ("ERROR: local data max is 0!\n");
+										printf ("ERROR: local data max less than 1!\n");
 										cleanup ();
 										exit (1);
 									}
