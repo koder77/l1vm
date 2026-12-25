@@ -1,0 +1,41 @@
+# Tests for the VM loader and the process module, see vm/tests/.
+# Both are built with AddressSanitizer and UBSan; a sanitizer report fails the job.
+name: "loader tests"
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  loader-tests:
+    runs-on: ubuntu-latest
+    steps:
+    - name: checkout
+      uses: actions/checkout@v4
+
+    - name: build tools
+      run: sudo apt-get update && sudo apt-get install -y clang python3 autoconf automake libtool pkg-config
+
+    # the bzip3 library is not packaged for every release: build it into a
+    # private directory
+    - name: build libbzip3
+      run: |
+        git clone --depth 1 https://github.com/kspalaiologos/bzip3 "$RUNNER_TEMP/bzip3"
+        cd "$RUNNER_TEMP/bzip3"
+        ./bootstrap
+        ./configure --prefix="$RUNNER_TEMP/bz3"
+        make -j4 install
+
+    - name: loader tests
+      run: >
+        BZ3_INC="$RUNNER_TEMP/bz3/include" BZ3_LIB="$RUNNER_TEMP/bz3/lib"
+        BZ3_TOOL="$RUNNER_TEMP/bz3/bin/bzip3"
+        bash vm/tests/loader/run.sh "$RUNNER_TEMP/loader-tests"
+
+    # the process module tests come with their own change
+    - name: process module tests
+      run: |
+        if [ -f vm/tests/process/run.sh ]; then
+          bash vm/tests/process/run.sh "$RUNNER_TEMP/process-tests"
+        fi
