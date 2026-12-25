@@ -383,6 +383,118 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 	return (0);
 }
 
+// length in bytes of the instruction with opcode op as it is stored in code[]:
+// the opcode byte plus its arguments. Must match the copy loop in load_object ().
+static S8 instruction_len (U1 op)
+{
+	S8 len ALIGN = 1;
+	S4 j;
+
+	for (j = 0; j < opcode[op].args; j++)
+	{
+		switch (opcode[op].type[j])
+		{
+			case I_REG:
+			case D_REG:
+			case ALL:
+				len = len + 1;
+				break;
+
+			case DATA:
+			case DATA_OFFS:
+			case LABEL:
+				len = len + 8;
+				break;
+		}
+	}
+	return (len);
+}
+
+// Check the loaded code before the VM may run it. The VM takes the label
+// argument of jmp, jmpi, jsr, inclsijmpi and decgrijmpi as the next ep without
+// a check, and an ep that is not the first byte of an instruction makes the
+// dispatch read an arbitrary byte as opcode: index into the jump table out of
+// bounds. loadl puts its label into a register, from where jmpa, jsra or a
+// thread start use it. So every label must be the start of an instruction, or
+// the end of the code, where the rts guard written by load_object () sits.
+// Not covered: a jump target the program computes at run time. jmpa, jsra and
+// the start address of a new thread (interrupt 1: 0, in L1VMS also 19) take a
+// register value; that needs a check in the VM, not here.
+// returns 0 if the code is ok, 1 on error
+static S2 verify_code (void)
+{
+	U1 *start;		// start[i] = 1: an instruction begins at code[i]
+	U1 op;
+	S8 i ALIGN;
+	S8 pos ALIGN;
+	S8 target ALIGN;
+	S4 j;
+	S2 ret = 0;
+
+	start = (U1 *) calloc (code_size + 1, sizeof (U1));
+	if (start == NULL)
+	{
+		printf ("ERROR: can't allocate %lli bytes for code check!\n", code_size + 1);
+		return (1);
+	}
+
+	i = 16;
+	while (i < code_size)
+	{
+		if (code[i] >= MAXOPCODES)
+		{
+			printf ("ERROR: illegal opcode at code offset %lli!\n", i);
+			ret = 1;
+			break;
+		}
+		start[i] = 1;
+		i = i + instruction_len (code[i]);
+	}
+	if (ret == 0 && i != code_size)
+	{
+		printf ("ERROR: code does not end with a complete instruction!\n");
+		ret = 1;
+	}
+	start[code_size] = 1;
+
+	i = 16;
+	while (ret == 0 && i < code_size)
+	{
+		op = code[i];
+		pos = i + 1;
+		for (j = 0; j < opcode[op].args; j++)
+		{
+			switch (opcode[op].type[j])
+			{
+				case I_REG:
+				case D_REG:
+				case ALL:
+					pos = pos + 1;
+					break;
+
+				case DATA:
+				case DATA_OFFS:
+					pos = pos + 8;
+					break;
+
+				case LABEL:
+					memcpy (&target, &code[pos], sizeof (S8));
+					if (target < 16 || target > code_size || start[target] == 0)
+					{
+						printf ("ERROR: illegal label %lli at code offset %lli: not the start of an instruction!\n", target, i);
+						ret = 1;
+					}
+					pos = pos + 8;
+					break;
+			}
+		}
+		i = i + instruction_len (op);
+	}
+
+	free (start);
+	return (ret);
+}
+
 S2 load_object (U1 *name, S2 load_code_only)
 {
 	FILE *fptr;
@@ -740,6 +852,13 @@ S2 load_object (U1 *name, S2 load_code_only)
 		{
 			ok = 1;
 		}
+	}
+
+	// hardening: all jump targets must be instruction starts, see verify_code ()
+	if (verify_code () != 0)
+	{
+		obj_stream_close ();
+		return (1);
 	}
 
 	if (load_code_only == 1)
