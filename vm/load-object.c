@@ -211,6 +211,29 @@ static S4 bz3_read_s32 (const U1 *buffer)
 	return ((S4) val);
 }
 
+// largest object file load_object () can accept: code and data up to their
+// limits plus the headers and the data info table. The limits are the ones the
+// operator set (max_code_size, max_data_size); without them the hard bounds.
+// This holds for a code hot reload (load_code_only) too, although it reads only
+// the code: a packed file has to be unpacked as a whole before its code can be
+// read, and this limit is what keeps that work bounded.
+// Only the SUM is checked here, before unpacking; code and data are checked
+// one by one later, on a full load. So a packed reload file can be refused for
+// data the reload would not read, while the same file unpacked loads. And a
+// limit that is not set counts with its hard bound (1 TiB): to bound the
+// unpacking work, the operator has to set both limits.
+static S8 object_file_size_limit (void)
+{
+	S8 code_limit ALIGN = LOADER_MAX_CODE_SIZE;
+	S8 data_limit ALIGN = LOADER_MAX_DATA_SIZE;
+
+	if (max_code_size > 0 && max_code_size < code_limit) code_limit = max_code_size;
+	if (max_data_size > 0 && max_data_size < data_limit) data_limit = max_data_size;
+
+	// per variable: type byte and size quadword. 64 bytes: headers and markers
+	return (code_limit + data_limit + (S8) MAXDATAINFO * 9 + 64);
+}
+
 // load the uncompressed data of a bzip3 packed file into RAM
 // returns 0 on success, 1 on error
 // on success *outbuff points to the malloc'd uncompressed data and *outsize holds its size
@@ -227,7 +250,9 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 	S4 block_size = 0;
 	S4 blocksize = 0;
 	S4 origsize = 0;
+	S4 max_origsize = 0;
 	struct bz3_state *state = NULL;
+	S8 unb_limit = object_file_size_limit ();
 	size_t block_buf_size = 0;
 	size_t readsize = 0;
 
@@ -303,7 +328,10 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 		origsize = bz3_read_s32 ((const U1 *) (inbuff + pos + 4));
 		pos += 8;
 
-		if (blocksize < 0 || origsize < 0 || (size_t) blocksize > bz3_bound (block_size) || (size_t) origsize > bz3_bound (block_size))
+		// hardening: a block never holds more than block_size bytes, and its
+		// compressed form never needs more than bz3_bound () of them: that is
+		// the buffer size bz3_encode_block () asks for.
+		if (blocksize < 0 || origsize < 0 || origsize > block_size || (size_t) blocksize > bz3_bound ((size_t) origsize))
 		{
 			printf ("bzip3_uncompress_file: ERROR: invalid block sizes in file: '%s'!\n", filename);
 			free (inbuff);
@@ -318,6 +346,17 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 		}
 		pos += blocksize;
 		unbsize += origsize;
+		if (origsize > max_origsize) max_origsize = origsize;
+
+		// hardening: a few header bytes can claim gigabytes of output, and
+		// decoding them costs time and memory before load_object () sees a
+		// single size field. Refuse here, before anything is decoded.
+		if (unbsize > unb_limit)
+		{
+			printf ("bzip3_uncompress_file: ERROR: uncompressed size too big in file: '%s'!\n", filename);
+			free (inbuff);
+			return (1);
+		}
 	}
 
 	unbuff = (U1 *) malloc ((size_t) unbsize);
@@ -327,6 +366,12 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 		free (inbuff);
 		return (1);
 	}
+
+	// hardening: size the decoder for the largest block this file really has,
+	// not for the block size its header names. The header may say 511 MiB for
+	// a file of a few bytes, and bz3_new () allocates several times that.
+	block_size = max_origsize;
+	if (block_size < 65 * 1024) block_size = 65 * 1024;
 
 	state = bz3_new (block_size);
 	if (state == NULL)
@@ -360,7 +405,13 @@ S2 bzip3_uncompress_file (const U1 *filename, U1 **outbuff, S8 *outsize)
 		memcpy (block_buffer, inbuff + pos, (size_t) blocksize);
 		pos += blocksize;
 
-		if (bz3_decode_block (state, block_buffer, block_buf_size, blocksize, origsize) == -1)
+		// hardening: tell the decoder that the buffer is only as big as this
+		// block needs (bz3_bound (origsize); block_buffer is at least that).
+		// The block's own header carries more size fields (LZP, RLE). The
+		// decoder checks them against the buffer size it is given, and with
+		// the full buffer size a block of a few bytes could ask for hundreds
+		// of megabytes of decoding work.
+		if (bz3_decode_block (state, block_buffer, bz3_bound ((size_t) origsize), blocksize, origsize) == -1)
 		{
 			printf ("bzip3_uncompress_file: ERROR: can't decode block: %s!\n", bz3_strerror (state));
 			bz3_free (state);
