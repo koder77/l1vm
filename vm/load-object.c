@@ -804,7 +804,10 @@ S2 load_object (U1 *name, S2 load_code_only)
 	}
 
 	// data info
-	ok = 0; data_mem_size = 0;
+	// hardening: start with an empty table. The embedded VM loads a second
+	// program in the same process, and its entries must not be appended to the
+	// ones of the first program.
+	ok = 0; data_mem_size = 0; data_info_ind = -1;
 	while (! ok)
 	{
 		readsize = obj_stream_read (&byte, sizeof (U1), 1);
@@ -817,6 +820,13 @@ S2 load_object (U1 *name, S2 load_code_only)
 
 		if (byte != 'd')
 		{
+			// hardening: never write past the fixed data_info[] table
+			if (data_info_ind >= MAXDATAINFO - 1)
+			{
+				printf ("error: too many data info entries (max %i)!\n", MAXDATAINFO);
+				obj_stream_close ();
+				return (1);
+			}
 			data_info_ind++;
 			data_info[data_info_ind].type = byte;
 
@@ -828,6 +838,51 @@ S2 load_object (U1 *name, S2 load_code_only)
 				return (1);
 			}
 			quadword = conv_quadword (quadword);
+
+			// hardening: reject negative/absurd sizes and guard the running sum
+			// against signed overflow before accumulating it
+			if (quadword < 0 || quadword > LOADER_MAX_DATA_SIZE
+				|| data_mem_size > LOADER_MAX_DATA_SIZE - quadword)
+			{
+				printf ("error: illegal data info size: %lli!\n", quadword);
+				obj_stream_close ();
+				return (1);
+			}
+
+			// hardening: only the types the loader below can store are legal.
+			// Any other type left offset and end of the variable unset, and the
+			// runtime bounds check then worked on stale values. The size must
+			// be a multiple of the type size, or the tail bytes stay unloaded.
+			switch (byte)
+			{
+				case BYTE:
+					k = sizeof (U1);
+					break;
+
+				case WORD:
+					k = sizeof (S2);
+					break;
+
+				case DOUBLEWORD:
+					k = sizeof (S4);
+					break;
+
+				case QUADWORD:
+				case DOUBLEFLOAT:
+					k = sizeof (S8);
+					break;
+
+				default:
+					printf ("error: illegal data info type: %i!\n", byte);
+					obj_stream_close ();
+					return (1);
+			}
+			if (quadword % k != 0)
+			{
+				printf ("error: data info size %lli is not a multiple of the type size %lli!\n", quadword, k);
+				obj_stream_close ();
+				return (1);
+			}
 
 			data_info[data_info_ind].size = quadword;
 			data_mem_size += quadword;

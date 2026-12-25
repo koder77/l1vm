@@ -390,8 +390,10 @@ struct data_info_var
 // be cut off by calloc () and the loader would write behind a too small buffer.
 #if SIZE_MAX > 0xffffffffU
 #define LOADER_MAX_CODE_SIZE   ((S8) 1 << 40)		// 1 TiB
+#define LOADER_MAX_DATA_SIZE   ((S8) 1 << 40)
 #else
 #define LOADER_MAX_CODE_SIZE   ((S8) 0x40000000)	// 1 GiB
+#define LOADER_MAX_DATA_SIZE   ((S8) 0x40000000)
 #endif
 // room the loader needs behind a program name: ".l1obj.bz3" and the '\0'
 #define LOADER_NAME_SUFFIX_LEN 11
