@@ -395,6 +395,8 @@ struct data_info_var
 #define LOADER_MAX_CODE_SIZE   ((S8) 0x40000000)	// 1 GiB
 #define LOADER_MAX_DATA_SIZE   ((S8) 0x40000000)
 #endif
+// rts opcodes the loader writes behind the code, see load_object ()
+#define LOADER_CODE_GUARD      16
 // room the loader needs behind a program name: ".l1obj.bz3" and the '\0'
 #define LOADER_NAME_SUFFIX_LEN 11
 

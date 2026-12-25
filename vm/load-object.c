@@ -601,13 +601,24 @@ S2 load_object (U1 *name, S2 load_code_only)
 		return (1);
 	}
 
-	code = (U1 *) calloc (code_size, sizeof (U1));
+	// hardening: the VM dispatches with "goto *jumpt[code[ep]]" and does not
+	// check ep. A program whose last instruction is not a jump, rts or exit
+	// runs past its last opcode, and a label may point at the end of the code.
+	// Put rts opcodes behind the code: execution that leaves the program
+	// returns or stops with "RTS on an empty jumpstack" instead of reading
+	// past the buffer. code_size itself is unchanged.
+	// (L1VMS, vm/main-scheduler.c: while other virtual CPUs still run, its
+	// scheduler stops a virtual CPU at ep >= code_size before the rts is
+	// reached, and that CPU ends without the message. The last one that runs
+	// does reach the rts.)
+	code = (U1 *) calloc (code_size + LOADER_CODE_GUARD, sizeof (U1));
 	if (code == NULL)
 	{
 		printf ("ERROR: can't allocate %lli bytes for code!\n", code_size);
 		obj_stream_close ();
 		return (1);
 	}
+	memset (code + code_size, RTS, LOADER_CODE_GUARD);
 
 	ok = 0; i = 16;
 	while (! ok)
