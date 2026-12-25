@@ -1,3 +1,8 @@
+L1VM (4.0.1)
+	FreeBSD install scripts fixes. L1VM LSP zerobuild script added.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Fri 25 December 2026 15:48 +010
+
 L1VM (4.0.0)
 	NEW directory "l1vm-lisp" with a CLISP lisp 2 L1VM Brackets compiler.
 	So now parts of programs can be written in a subset of Lisp.

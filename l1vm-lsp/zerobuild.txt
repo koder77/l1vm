@@ -1,0 +1,8 @@
+# zerobuild makefile
+
+[executable, name = l1vm-lsp]
+sources = src/main.c, src/lsp.c, src/l1lang.c, src/json.c, src/sb.c
+
+ccompiler = $CC
+
+cflags = "-std=c11 -O2 -Wall -Wextra"
