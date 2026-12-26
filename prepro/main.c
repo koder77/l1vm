@@ -27,6 +27,7 @@
 #define ARGS_MAX			30			// max macro args
 
 #define DEFINE_EMPTY		10
+#define DEFINE_TACKON		11		// variable tackon define (#var)
 
 #define INCLUDE_SB			"#include"
 #define DEFINE_SB			"#define"
@@ -361,14 +362,67 @@ S2 set_varname (U1 *line_str)
 	}
 	defines[defines_ind].out[j] = '\0';
 
-	defines[defines_ind].type = 0;	// normal define
+	defines[defines_ind].type = DEFINE_TACKON;	// variable tackon define (#var)
 
 	//printf ("set_varname: def: %i: '%s', out: '%s'\n\n", defines_ind, defines[defines_ind].def, defines[defines_ind].out);
 	return (0);
 }
 
 
-S2 replace_str (U1 *line_str, U1 *search_str, U1 *replace_str)
+S2 is_ident_char (U1 c)
+{
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || (c == '_') || (c == '~'))
+	{
+		return (1);
+	}
+
+	return (0);
+}
+
+// searchstr, but the name must stand as a whole token: no identifier
+// character (a-z, A-Z, 0-9, '_', '~') directly before or after the match.
+// This prevents e.g. the macro "exit" from matching inside the function
+// name "exitfoo" or the variable name "exitflag".
+S2 searchstr_name (U1 *str, U1 *name)
+{
+	S4 pos = 0;
+	S2 name_len = 0;
+	S2 i = 0;
+	U1 match = 0;
+
+	name_len = (S2) strlen_safe ((const char *) name, MAXLINELEN);
+	if (name_len < 1)
+	{
+		return (-1);
+	}
+
+	while (str[pos] != '\0')
+	{
+		match = 1;
+		for (i = 0; i < name_len; i++)
+		{
+			if (str[pos + i] != name[i])
+			{
+				match = 0;
+				break;
+			}
+		}
+
+		if ((match == 1) &&
+			((pos == 0) || (is_ident_char (str[pos - 1]) == 0)) &&
+			(is_ident_char (str[pos + name_len]) == 0))
+		{
+			return (pos);
+		}
+
+		pos++;
+	}
+
+	return (-1);
+}
+
+S2 replace_str_ex (U1 *line_str, U1 *search_str, U1 *replace_str, U1 name_only)
 {
 	S4 i = 0, pos = 0, slen = 0, define_len = 0, define_out_len = 0, j = 0, end = 0, n = 0, real_end = 0 ;
 	U1 ok = 0;
@@ -382,7 +436,14 @@ S2 replace_str (U1 *line_str, U1 *search_str, U1 *replace_str)
 		// printf ("DEBUG: replace_str: line_str: '%s'\n", line_str);
 		// printf ("DEBUG: replace_str: search_str: '%s'\n", search_str);
 
-		pos = searchstr (line_str, search_str, 0, 0, TRUE);
+		if (name_only == 1)
+		{
+			pos = searchstr_name (line_str, search_str);
+		}
+		else
+		{
+			pos = searchstr (line_str, search_str, 0, 0, TRUE);
+		}
 		if (pos >= 0)
 		{
 			// printf ("DEBUG: replace_str: found search string...\n");
@@ -439,6 +500,17 @@ S2 replace_str (U1 *line_str, U1 *search_str, U1 *replace_str)
 	return (0);
 }
 
+S2 replace_str (U1 *line_str, U1 *search_str, U1 *replace_str)
+{
+	return (replace_str_ex (line_str, search_str, replace_str, 0));
+}
+
+// replace_str, but only whole name tokens are replaced (see searchstr_name)
+S2 replace_str_name (U1 *line_str, U1 *search_str, U1 *replace_str)
+{
+	return (replace_str_ex (line_str, search_str, replace_str, 1));
+}
+
 S2 replace_define (U1 *line_str)
 {
 	S4 ind = 0;
@@ -455,7 +527,7 @@ S2 replace_define (U1 *line_str)
 		if (defines[ind].type == 0)
 		{
 			// printf ("DEBUG: replace_define: replace: '%s'\n", defines[ind].def);
-			replace_str (new_line, defines[ind].def, defines[ind].out);
+			replace_str_name (new_line, defines[ind].def, defines[ind].out);
 		}
 	}
 	strcpy ((char *) line_str, (const char *) new_line);
@@ -478,10 +550,20 @@ S2 replace_varname (U1 *line_str)
 
 		for (ind = 0; ind <= defines_ind; ind++)
 		{
-			if (defines[ind].type == 0)
+			if (defines[ind].type == 0 || defines[ind].type == DEFINE_TACKON)
 			{
 				// printf ("DEBUG: replace_define: replace: '%s'\n", defines[ind].def);
-				replace_str (new_line, defines[ind].def, defines[ind].out);
+				if (defines[ind].type == DEFINE_TACKON)
+				{
+					// tackon define: the marker char must be replaced everywhere,
+					// even inside variable names like "zero~" (substring on purpose)
+					replace_str (new_line, defines[ind].def, defines[ind].out);
+				}
+				else
+				{
+					replace_str_name (new_line, defines[ind].def, defines[ind].out);
+				}
+
 				replace_varname_index = ind;
 			}
 		}
@@ -786,7 +868,7 @@ S2 replace_macro_normal (U1 *line_str)
 				//printf ("searching define: '%s'\n", defines[ind].def);
 				//printf ("'%s'\n\n", line_str);
 
-				name_pos = searchstr (line_str, defines[ind].def, 0, 0, TRUE);
+				name_pos = searchstr_name (line_str, defines[ind].def);
 				if (name_pos >= 0)
 				{
 					// printf ("replace_macro_normal: found define: '%s'\n", defines[ind].def);
@@ -829,6 +911,14 @@ S2 replace_macro_normal (U1 *line_str)
 							i = name_pos;
 							while (k == 1)
 						    {
+								if (new_line[i] == '\0')
+								{
+									// end of line reached: '! )' not found
+									printf ("ERROR: no '!)' closing found!\n");
+									printf ("line: %lli: '%s'\n", linenum, line_str);
+									return (1);
+								}
+
 								if (new_line[i] == '!')
 							    {
 									if (new_line[i + 1] == ')')
@@ -851,7 +941,7 @@ S2 replace_macro_normal (U1 *line_str)
 						else
 						{
 							// replace all found macros in new_line
-							replace_str (new_line, defines[ind].def, defines[ind].out);
+							replace_str_name (new_line, defines[ind].def, defines[ind].out);
 						}
 
 						// remove possible spaces after closing bracket
@@ -901,6 +991,14 @@ S2 replace_macro_normal (U1 *line_str)
 					while (ok == 1)
 					{
 						// printf ("DEBUG: line_str ch: '%c'\n", line_str[i]);
+
+						if (line_str[i] == '\0' || line_str[i] == '\n' || line_str[i] == '\r')
+						{
+							// end of line reached: macro args are not closed
+							printf ("ERROR: no end of macro args found!\n");
+							printf ("line: %lli: '%s'\n", linenum, line_str);
+							return (1);
+						}
 
 						if (line_str[i] != ' ' && line_str[i] != ':' && line_str[i] != '(' && line_str[i] != ')')
 						{
@@ -1057,7 +1155,7 @@ S2 replace_macro (U1 *line_str)
 				// printf ("'%s'\n\n", line_str);
 
 				defines_len = strlen_safe ((char *) defines[ind].def, MAXLINELEN);
-				pos = searchstr (line_str, defines[ind].def, 0, 0, TRUE);
+				pos = searchstr_name (line_str, defines[ind].def);
 				if (pos >= 0)
 				{
 					//printf ("DEBUG: replace_macro: name: '%s'\n", defines[ind].def);
@@ -1068,6 +1166,13 @@ S2 replace_macro (U1 *line_str)
 					while (ok == 1)
 					{
 						// printf ("DEBUG: line_str ch: '%c'\n", line_str[i]);
+
+						if (line_str[i] == '\0' || line_str[i] == '\n' || line_str[i] == '\r')
+						{
+							// end of line reached: macro call is not closed with ')'
+							printf ("ERROR: no ) closing bracket found for macro: '%s'!\n", defines[ind].def);
+							return (1);
+						}
 
 						if (line_str[i] != ' ' && line_str[i] != ',' && line_str[i] != '(' && line_str[i] != ')')
 						{
