@@ -384,12 +384,15 @@ S2 is_ident_char (U1 c)
 // character (a-z, A-Z, 0-9, '_', '~') directly before or after the match.
 // This prevents e.g. the macro "exit" from matching inside the function
 // name "exitfoo" or the variable name "exitflag".
+// String literals "..." are skipped: macros and defines are never replaced
+// inside a string, e.g. (set string s x "exit") must keep the string intact.
 S2 searchstr_name (U1 *str, U1 *name)
 {
 	S4 pos = 0;
 	S2 name_len = 0;
 	S2 i = 0;
 	U1 match = 0;
+	U1 in_string = 0;
 
 	name_len = (S2) strlen_safe ((const char *) name, MAXLINELEN);
 	if (name_len < 1)
@@ -399,21 +402,33 @@ S2 searchstr_name (U1 *str, U1 *name)
 
 	while (str[pos] != '\0')
 	{
-		match = 1;
-		for (i = 0; i < name_len; i++)
+		// toggle string literal state on quote chars:
+		// no macro/define replacement inside a string!
+		if (str[pos] == '"')
 		{
-			if (str[pos + i] != name[i])
-			{
-				match = 0;
-				break;
-			}
+			in_string = !in_string;
+			pos++;
+			continue;
 		}
 
-		if ((match == 1) &&
-			((pos == 0) || (is_ident_char (str[pos - 1]) == 0)) &&
-			(is_ident_char (str[pos + name_len]) == 0))
+		if (in_string == 0)
 		{
-			return (pos);
+			match = 1;
+			for (i = 0; i < name_len; i++)
+			{
+				if (str[pos + i] != name[i])
+				{
+					match = 0;
+					break;
+				}
+			}
+
+			if ((match == 1) &&
+				((pos == 0) || (is_ident_char (str[pos - 1]) == 0)) &&
+				(is_ident_char (str[pos + name_len]) == 0))
+			{
+				return (pos);
+			}
 		}
 
 		pos++;
@@ -422,7 +437,59 @@ S2 searchstr_name (U1 *str, U1 *name)
 	return (-1);
 }
 
-S2 replace_str_ex (U1 *line_str, U1 *search_str, U1 *replace_str, U1 name_only)
+// searchstr, but string literals "..." are skipped: the substring is only
+// searched outside of strings. Used e.g. for the #var tackon replacement,
+// where the marker char must be replaced in variable names but never
+// inside string literal data.
+S2 searchstr_nostrings (U1 *str, U1 *srchstr)
+{
+	S4 pos = 0;
+	S4 i = 0;
+	S2 srch_len = 0;
+	U1 match = 0;
+	U1 in_string = 0;
+
+	srch_len = (S2) strlen_safe ((const char *) srchstr, MAXLINELEN);
+	if (srch_len < 1)
+	{
+		return (-1);
+	}
+
+	while (str[pos] != '\0')
+	{
+		// toggle string literal state on quote chars
+		if (str[pos] == '"')
+		{
+			in_string = !in_string;
+			pos++;
+			continue;
+		}
+
+		if (in_string == 0)
+		{
+			match = 1;
+			for (i = 0; i < srch_len; i++)
+			{
+				if (str[pos + i] != srchstr[i])
+				{
+					match = 0;
+					break;
+				}
+			}
+
+			if (match == 1)
+			{
+				return (pos);
+			}
+		}
+
+		pos++;
+	}
+
+	return (-1);
+}
+
+S2 replace_str_ex (U1 *line_str, U1 *search_str, U1 *replace_str, U1 name_only, U1 skip_strings)
 {
 	S4 i = 0, pos = 0, slen = 0, define_len = 0, define_out_len = 0, j = 0, end = 0, n = 0, real_end = 0 ;
 	U1 ok = 0;
@@ -439,6 +506,10 @@ S2 replace_str_ex (U1 *line_str, U1 *search_str, U1 *replace_str, U1 name_only)
 		if (name_only == 1)
 		{
 			pos = searchstr_name (line_str, search_str);
+		}
+		else if (skip_strings == 1)
+		{
+			pos = searchstr_nostrings (line_str, search_str);
 		}
 		else
 		{
@@ -502,13 +573,20 @@ S2 replace_str_ex (U1 *line_str, U1 *search_str, U1 *replace_str, U1 name_only)
 
 S2 replace_str (U1 *line_str, U1 *search_str, U1 *replace_str)
 {
-	return (replace_str_ex (line_str, search_str, replace_str, 0));
+	return (replace_str_ex (line_str, search_str, replace_str, 0, 0));
 }
 
 // replace_str, but only whole name tokens are replaced (see searchstr_name)
 S2 replace_str_name (U1 *line_str, U1 *search_str, U1 *replace_str)
 {
-	return (replace_str_ex (line_str, search_str, replace_str, 1));
+	return (replace_str_ex (line_str, search_str, replace_str, 1, 0));
+}
+
+// replace_str, but string literals "..." are kept untouched
+// (see searchstr_nostrings)
+S2 replace_str_nostrings (U1 *line_str, U1 *search_str, U1 *replace_str)
+{
+	return (replace_str_ex (line_str, search_str, replace_str, 0, 1));
 }
 
 S2 replace_define (U1 *line_str)
@@ -556,8 +634,9 @@ S2 replace_varname (U1 *line_str)
 				if (defines[ind].type == DEFINE_TACKON)
 				{
 					// tackon define: the marker char must be replaced everywhere,
-					// even inside variable names like "zero~" (substring on purpose)
-					replace_str (new_line, defines[ind].def, defines[ind].out);
+					// even inside variable names like "zero~" (substring on purpose),
+					// but never inside string literals: their content is data!
+					replace_str_nostrings (new_line, defines[ind].def, defines[ind].out);
 				}
 				else
 				{
