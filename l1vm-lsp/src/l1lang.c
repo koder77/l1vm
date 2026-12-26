@@ -93,6 +93,25 @@ static const char *const l1_keywords[] = {
     NULL
 };
 
+/* VM opcodes that can appear literally in .l1com source */
+static const char *const l1_opcodes[] = {
+    "intr0", "intr1", "pushb", "pushw", "pushdw", "pushqw", "pushd",
+    "pullb", "pullw", "pulldw", "pullqw", "pulld", "loada", "loadd",
+    "load", "loadl", "movi", "movd", "rts", NULL
+};
+
+/* keywords and directives from the compiler/linter/BMC extensions that
+ * appear as bare words but are never variable names */
+static const char *const l1_nonvar_words[] = {
+    "s", "true", "false", "none", "any", "variable",
+    "assume", "assert", "nondet", "globallock", "globalunlock",
+    "data_global", "data_local", "data_local_alloc", "data_global_alloc",
+    "memory_bounds_on", "memory_bounds_off",
+    "check_pointer", "pointer_type", "get_size", "string_immutable",
+    "stack_type", "pull_int64_var", "pull_double_var", "pull_byte_var",
+    NULL
+};
+
 static const char *const l1_types[] = {
     "bool", "byte", "int16", "int32", "int64", "double", "string",
     "const-bool", "const-byte", "const-int16", "const-int32",
@@ -310,7 +329,7 @@ int l1_utf16_to_utf8(const char *s, int col)
 int l1_is_word_char(unsigned char c)
 {
     return isalnum(c) || c == '_' || c == '~' || c == '.' ||
-           c == '$' || c == '\\';
+           c == '$' || c == '\\' || c == '@';
 }
 
 static int l1_is_label_char(unsigned char c)
@@ -862,6 +881,19 @@ static int l1_find_var(const L1Doc *d, const char *name, const char *scope)
     return -1;
 }
 
+/* l1com stores every (set ...) symbol in one flat data table, including
+ * library symbols declared inside header functions, so a name defined
+ * anywhere in the document or its includes is valid program-wide. */
+static int l1_find_var_any_scope(const L1Doc *d, const char *name)
+{
+    const L1SymEntry *e;
+    if (!d->sym_buckets || !name)
+        return -1;
+    for (e = l1_sym_find(d, 0, name); e; e = e->next)
+        return (int)e->index;
+    return -1;
+}
+
 static int l1_find_func(const L1Doc *d, const char *name)
 {
     int idx;
@@ -970,6 +1002,26 @@ static void l1_analyze_line(L1Doc *d, int li)
     strip_comment(line, clean, sizeof(clean));
     snprintf(buf, sizeof(buf), "%s", clean);
     p = l1_trim(buf);
+
+    /* mark tokens on preprocessor lines, (set ...) declarations and inside
+     * ASM blocks so usage analysis never mistakes directives, type/size
+     * words or instructions for variables */
+    {
+        const char *raw = line;
+        int flag = d->inside_asm ? TF_IN_ASM : 0;
+        while (*raw == ' ' || *raw == '\t')
+            raw++;
+        if (*p == '#' || *raw == '#')
+            flag |= TF_PREPROC;
+        if (strncmp(p, "(set", 4) == 0 || strncmp(p, "{set", 4) == 0 ||
+            strstr(p, " func)") != NULL || strstr(p, " object)") != NULL)
+            flag |= TF_NONVAR_LINE;
+        if (flag) {
+            for (i = 0; i < d->toks.len; i++)
+                if (d->toks.data[i].line == li)
+                    d->toks.data[i].flags |= flag;
+        }
+    }
 
     /* preprocessor directives */
     if (*p == '#') {
@@ -1298,10 +1350,39 @@ static void l1_analyze_line(L1Doc *d, int li)
 
 /* ==================== analyze: pass 2 usages ==================== */
 
+/* true when token idx is part of a hyphenated keyword/directive such as
+ * "variable-local-only-on" or "unsafe-end" */
+static int l1_is_hyphenated_keyword(const L1Doc *d, int idx)
+{
+    int j = idx;
+    const L1Tok *head;
+    while (j >= 2 && d->toks.data[j - 1].kind == TK_OP &&
+           d->toks.data[j - 1].blen == 1 &&
+           d->lines[d->toks.data[j].line].text[d->toks.data[j - 1].bstart] == '-' &&
+           d->toks.data[j - 2].kind == TK_WORD)
+        j -= 2;
+    if (j == idx)
+        return 0;
+    head = &d->toks.data[j];
+    if (!head->text)
+        return 0;
+    return l1_is_keyword(head->text) || l1_is_type(head->text) ||
+           str_in_list(l1_nonvar_words, head->text);
+}
+
 static void l1_analyze_usage(L1Doc *d, int li)
 {
     int i;
     const char *scope = l1_scope_at(d, li);
+    char clean[2048];
+
+    /* linter fixture source-attribution markers are not L1VM code */
+    strip_comment(d->lines[li].text, clean, sizeof(clean));
+    {
+        const char *p = l1_trim(clean);
+        if (strncmp(p, "FILE:", 5) == 0 || strcmp(p, "FILE END") == 0)
+            return;
+    }
 
     for (i = 0; i < d->toks.len; i++) {
         L1Tok *t = &d->toks.data[i];
@@ -1470,6 +1551,38 @@ static void l1_analyze_usage(L1Doc *d, int li)
                     VEC_PUSH(d->usages, u, L1Usage);
                     continue;
                 }
+            }
+
+            /* Bare identifiers are variable references too: l1com requires
+             * an exact match with the (set ...) name, so e.g. "port" in
+             * "(port stpop)" is an undefined variable when only "port~" was
+             * declared. Ignore keywords, types, builtins, known symbols,
+             * hyphenated directive tails and preprocessor/ASM lines. */
+            if (!(t->flags & (TF_PREPROC | TF_IN_ASM | TF_NONVAR_LINE)) &&
+                !l1_is_hyphenated_keyword(d, i) &&
+                !l1_is_keyword(w) && !l1_is_type(w) &&
+                !str_in_list(l1_opcodes, w) &&
+                !str_in_list(l1_nonvar_words, w) &&
+                !l1_find_builtin(w) &&
+                l1_find_func(d, w) == -1 &&
+                l1_find_macro(d, w) == -1 &&
+                l1_find_label(d, w) == -1) {
+                int vidx = l1_find_var_any_scope(d, w);
+                /* the compiler auto-generates "<name>addr" companion
+                 * variables holding the address of "<name>" */
+                if (vidx == -1 && wlen > 4 &&
+                    strcmp(w + wlen - 4, "addr") == 0) {
+                    char base[512];
+                    snprintf(base, sizeof(base), "%.*s", wlen - 4, w);
+                    vidx = l1_find_var_any_scope(d, base);
+                }
+                u.kind = U_VAR;
+                u.name = strdup(w);
+                u.full = strdup(w);
+                if (vidx != -1)
+                    u.ref = vidx;
+                VEC_PUSH(d->usages, u, L1Usage);
+                continue;
             }
         }
     }
@@ -2080,7 +2193,7 @@ static void l1_static_diags(L1Doc *d)
 
         if (u->kind == U_VAR) {
             snprintf(msg, sizeof(msg), "unknown variable '%s'", u->full);
-            sev = L1SEV_WARNING;
+            sev = L1SEV_ERROR;
         } else if (u->kind == U_FUNC) {
             if (u->is_call)
                 snprintf(msg, sizeof(msg),

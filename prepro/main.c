@@ -1521,7 +1521,7 @@ S2 include_file (U1 *line_str)
 
 			if (documentation_on == 1 && pass == 1)
 			{
-				pos = searchstr (buf, (U1 *) DOCU_END_SB, 0, 0, TRUE);
+				pos = searchstr_nostrings (buf, (U1 *) DOCU_END_SB);
 				if (pos >= 0)
 			    {
 				   // begin of documentation blog, set flag
@@ -1538,21 +1538,21 @@ S2 include_file (U1 *line_str)
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) REPLACE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) REPLACE_SB);
 			if (pos >= 0)
 			{
 				replace = 1;
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) NO_REPLACE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) NO_REPLACE_SB);
 			if (pos >= 0)
 			{
 				replace = 0;
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) COMMENT_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) COMMENT_SB);
 			if (pos >= 0)
 			{
 				{
@@ -1591,7 +1591,7 @@ S2 include_file (U1 *line_str)
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) COMMENT_COMP_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) COMMENT_COMP_SB);
 			if (pos >= 0)
 			{
 				{
@@ -1630,7 +1630,7 @@ S2 include_file (U1 *line_str)
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) DOCU_START_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) DOCU_START_SB);
 			if (pos >= 0)
 			{
 				// begin of documentation blog, set flag
@@ -1638,14 +1638,14 @@ S2 include_file (U1 *line_str)
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) "#", 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) "#");
 			if (pos < 0)
 			{
 				// no definition start found, check replace
 				// check if define is set
                 if (replace == 1)
 				{
-					pos = searchstr (buf, (U1 *) ":", 0, 0, TRUE);
+					pos = searchstr_nostrings (buf, (U1 *) ":");
 					if (pos >= 0)
 					{
 						// check function name to variable name tackon
@@ -1694,7 +1694,7 @@ S2 include_file (U1 *line_str)
 				}
 			}
 
-			pos = searchstr (buf, (U1 *) DEFINE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) DEFINE_SB);
             if (pos >= 0)
 			{
 				// printf ("DEBUG: got #define!\n");
@@ -1720,7 +1720,7 @@ S2 include_file (U1 *line_str)
 				continue;	// don't safe define line!
 			}
 
-			pos = searchstr (buf, (U1 *) FUNC_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_SB);
             if (pos >= 0)
 			{
 				// printf ("DEBUG: got #define!\n");
@@ -1746,7 +1746,7 @@ S2 include_file (U1 *line_str)
 				continue;	// don't safe define line!
 			}
 
-			pos = searchstr (buf, (U1 *) FUNC_VAR_NAMES_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_VAR_NAMES_SB);
             if (pos >= 0)
 			{
 				// printf ("DEBUG: got #var!\n");
@@ -1775,7 +1775,7 @@ S2 include_file (U1 *line_str)
 			}
 
 			// check for function end
-			pos = searchstr (buf, (U1 *) FUNC_END_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_END_SB);
             if (pos >= 0)
 			{
 				if (var_tackon_set == 1)
@@ -1788,7 +1788,7 @@ S2 include_file (U1 *line_str)
 			}
 
             // check for variable definition
-		    pos = searchstr (buf, (U1 *) SET_SB, 0, 0, TRUE);
+		    pos = searchstr_nostrings (buf, (U1 *) SET_SB);
 			if (pos >= 0)
 			{
 				if (parse_set (buf, setret) != 0)
@@ -1801,7 +1801,7 @@ S2 include_file (U1 *line_str)
 			}
 
             // check for "for)"
-            pos = searchstr (buf, (U1 *) FOR_LOOP_SB, 0, 0, TRUE);
+            pos = searchstr_nostrings (buf, (U1 *) FOR_LOOP_SB);
             if (pos >= 0)
 			{
 				if (for_loop == 0)
@@ -1820,7 +1820,7 @@ S2 include_file (U1 *line_str)
 				}
 			}
 
-			pos = searchstr (buf, (U1 *) FOR_LOOP_SET_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FOR_LOOP_SET_SB);
             if (pos >= 0)
 			{
 				for_loop = 1;     // set flag to on
@@ -1829,7 +1829,7 @@ S2 include_file (U1 *line_str)
             /* No warning on include files?
 			if (flag_wdeprecated == 1)
 			{
-				pos = searchstr (buf, (U1 *) INTR0_SB, 0, 0, TRUE);
+				pos = searchstr_nostrings (buf, (U1 *) INTR0_SB);
 				if (pos >= 0)
 				{
 					printf ("Warning: direct use of intr0 is deprecated!\n");
@@ -1837,7 +1837,7 @@ S2 include_file (U1 *line_str)
 					printf ("Use intr.l1h or intr-func.l1h include.\n");
 				}
 
-			    pos = searchstr (buf, (U1 *) INTR1_SB, 0, 0, TRUE);
+			    pos = searchstr_nostrings (buf, (U1 *) INTR1_SB);
 				if (pos >= 0)
 				{
 					printf ("Warning: direct use of intr0 is deprecated!\n");
@@ -1847,7 +1847,7 @@ S2 include_file (U1 *line_str)
 			}
 			*/
 
-			pos = searchstr (buf, (U1 *) INCLUDE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) INCLUDE_SB);
             if (pos >= 0)
 			{
 				if (include_file (buf) != 0)
@@ -2527,7 +2527,7 @@ int main (int ac, char *av[])
 
 			if (documentation_on == 1 && pass == 1)
 			{
-				pos = searchstr (buf, (U1 *) DOCU_END_SB, 0, 0, TRUE);
+				pos = searchstr_nostrings (buf, (U1 *) DOCU_END_SB);
 				if (pos >= 0)
 			    {
 			     	// begin of documentation blog, set flag
@@ -2546,7 +2546,7 @@ int main (int ac, char *av[])
 
 			if (flag_wdeprecated == 1 && pass == 1)
 			{
-				pos = searchstr (buf, (U1 *) INTR0_SB, 0, 0, TRUE);
+				pos = searchstr_nostrings (buf, (U1 *) INTR0_SB);
 				if (pos >= 0)
 				{
 					printf ("Warning: direct use of intr0 is deprecated!\n");
@@ -2564,7 +2564,7 @@ int main (int ac, char *av[])
 
 				}
 
-			    pos = searchstr (buf, (U1 *) INTR1_SB, 0, 0, TRUE);
+			    pos = searchstr_nostrings (buf, (U1 *) INTR1_SB);
 				if (pos >= 0)
 				{
 					printf ("Warning: direct use of intr1 is deprecated!\n");
@@ -2581,7 +2581,7 @@ int main (int ac, char *av[])
 					printf ("> %s\n\n", buf);
 				}
 
-				pos = searchstr (buf, (U1 *) "{", 0, 0, TRUE);
+				pos = searchstr_nostrings (buf, (U1 *) "{");
 				if (pos >= 0)
 				{
 					printf ("Warning: direct use of { } brackets expression is deprecated!\n");
@@ -2599,21 +2599,21 @@ int main (int ac, char *av[])
 				}
 			}
 
-			pos = searchstr (buf, (U1 *) REPLACE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) REPLACE_SB);
 			if (pos >= 0)
 			{
 				replace = 1;
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) NO_REPLACE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) NO_REPLACE_SB);
 			if (pos >= 0)
 			{
 				replace = 0;
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) COMMENT_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) COMMENT_SB);
 			if (pos >= 0)
 			{
 				{
@@ -2654,7 +2654,7 @@ int main (int ac, char *av[])
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) COMMENT_COMP_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) COMMENT_COMP_SB);
 			if (pos >= 0)
 			{
 				{
@@ -2695,7 +2695,7 @@ int main (int ac, char *av[])
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) DOCU_START_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) DOCU_START_SB);
 			if (pos >= 0)
 			{
 				// begin of documentation blog, set flag
@@ -2704,14 +2704,14 @@ int main (int ac, char *av[])
 			}
 			// printf ("'%s'\n", buf);
 
-			pos = searchstr (buf, (U1 *) "#", 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) "#");
 			if (pos < 0)
 			{
 				// no definition start found, check replace
 				// check if define is set
 				if (replace == 1)
 				{
-					pos = searchstr (buf, (U1 *) ":", 0, 0, TRUE);
+					pos = searchstr_nostrings (buf, (U1 *) ":");
 					if (pos >= 0)
 					{
 						// check function name to variable name tackon
@@ -2761,7 +2761,7 @@ int main (int ac, char *av[])
 				}
 			}
 
-			pos = searchstr (buf, (U1 *) CLEAR_DEFINES_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) CLEAR_DEFINES_SB);
             if (pos >= 0)
 			{
 				clear_defines ();
@@ -2779,7 +2779,7 @@ int main (int ac, char *av[])
 				continue;
 			}
 
-			pos = searchstr (buf, (U1 *) DEFINE_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) DEFINE_SB);
             if (pos >= 0)
 		 	{
 				// printf ("DEBUG: got #define!\n");
@@ -2805,7 +2805,7 @@ int main (int ac, char *av[])
 				continue;	// don't safe define line!
 			}
 
-			pos = searchstr (buf, (U1 *) FUNC_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_SB);
             if (pos >= 0)
 			{
 				// printf ("DEBUG: got #define!\n");
@@ -2841,7 +2841,7 @@ int main (int ac, char *av[])
 				continue;	// don't safe define line!
 			}
 
-			pos = searchstr (buf, (U1 *) FUNC_VAR_NAMES_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_VAR_NAMES_SB);
             if (pos >= 0)
 			{
 				// printf ("DEBUG: got #var!\n");
@@ -2880,7 +2880,7 @@ int main (int ac, char *av[])
 			}
 
 			// check for function end
-			pos = searchstr (buf, (U1 *) FUNC_END_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FUNC_END_SB);
             if (pos >= 0)
 			{
 				if (var_tackon_set == 1)
@@ -2893,7 +2893,7 @@ int main (int ac, char *av[])
 			}
 
 		    // check for variable definition
-		    pos = searchstr (buf, (U1 *) SET_SB, 0, 0, TRUE);
+		    pos = searchstr_nostrings (buf, (U1 *) SET_SB);
 			if (pos >= 0)
 			{
 				if (parse_set (buf, setret) != 0)
@@ -2916,7 +2916,7 @@ int main (int ac, char *av[])
 			}
 
             // check for "for)"
-            pos = searchstr (buf, (U1 *) FOR_LOOP_SB, 0, 0, TRUE);
+            pos = searchstr_nostrings (buf, (U1 *) FOR_LOOP_SB);
             if (pos >= 0)
 			{
 				if (for_loop == 0)
@@ -2935,7 +2935,7 @@ int main (int ac, char *av[])
 				}
 			}
 
-			pos = searchstr (buf, (U1 *) FOR_LOOP_SET_SB, 0, 0, TRUE);
+			pos = searchstr_nostrings (buf, (U1 *) FOR_LOOP_SET_SB);
             if (pos >= 0)
 			{
 				for_loop = 1;     // set flag to on
@@ -2945,7 +2945,7 @@ int main (int ac, char *av[])
 				U1 call_set = 0;
 				S4 pos_call = 0;
 				S2 ret = 0;
-			    pos = searchstr (buf, (U1 *) CALL_SHORT_SB, 0, 0, TRUE);
+			    pos = searchstr_nostrings (buf, (U1 *) CALL_SHORT_SB);
                 if (pos >= 0)
 				{
 					call_set = 1;
@@ -2953,7 +2953,7 @@ int main (int ac, char *av[])
 				}
 				if (call_set == 0)
 				{
-					pos = searchstr (buf, (U1 *) CALL_SB, 0, 0, TRUE);
+					pos = searchstr_nostrings (buf, (U1 *) CALL_SB);
 					if (pos >= 0)
 					{
 						call_set = 1;
@@ -2982,7 +2982,7 @@ int main (int ac, char *av[])
 				}
 			}
 
-            pos = searchstr (buf, (U1 *) INCLUDE_SB, 0, 0, TRUE);
+            pos = searchstr_nostrings (buf, (U1 *) INCLUDE_SB);
             if (pos >= 0)
 			{
 				if (include_file (buf) != 0)
