@@ -316,6 +316,50 @@ check(inc_diags is not None and len(inc_diags) >= 1,
       "incremental edit produces diagnostics: %s" %
       ([x["message"] for x in (inc_diags or [])]))
 
+# unknown preprocessor directive and undefined variable are errors, while
+# valid directives (#var, #define, #include, #func) produce no diagnostics
+diag_text = """(main func)
+    #var ~ main
+    #define TEST 1
+    #include <intr-func.l1h>
+    #func helper
+    (set int64 1 one~ 1)
+    (port stpop)
+    #inclue <net-lib.l1h>
+(funcend)
+"""
+notify(
+    "textDocument/didChange",
+    {
+        "textDocument": {"uri": inc_uri, "version": 3},
+        "contentChanges": [{"text": diag_text}],
+    },
+)
+deadline = time.time() + 10
+inc_diags = None
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        m = recv(0.5)
+        if m.get("method") == "textDocument/publishDiagnostics" and \
+                m.get("params", {}).get("uri") == inc_uri:
+            inc_diags = m["params"]["diagnostics"]
+            break
+dir_diags = [x for x in (inc_diags or [])
+             if "preprocessor directive" in x["message"]]
+var_diags = [x for x in (inc_diags or [])
+             if x["message"] == "unknown variable 'port'"]
+check(len(dir_diags) == 1 and dir_diags[0]["severity"] == 1 and
+      dir_diags[0]["range"]["start"]["line"] == 7,
+      "invalid # directive is an error on the right line: %s" %
+      ([x["message"] for x in dir_diags]))
+check(len(var_diags) == 1 and var_diags[0]["severity"] == 1,
+      "undefined variable is an error: %s" %
+      ([x["message"] for x in var_diags]))
+check(len(inc_diags or []) == 2,
+      "valid # directives produce no diagnostics: %s" %
+      ([x["message"] for x in (inc_diags or [])]))
+
 # unknown method -> error
 rid = request("bogus/method", {})
 resp = recv()

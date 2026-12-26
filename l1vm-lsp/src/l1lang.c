@@ -501,7 +501,11 @@ static void l1_tokenize_line(L1Doc *d, int li)
 
 static int l1_is_preprocessor_directive(const char *p)
 {
-    static const char *const kw[] = { "include", "var", "func", "define" };
+    static const char *const kw[] = {
+        "include", "var", "func", "define",
+        /* additional l1pre directives */
+        "clear", "noreplace", "replace", "docustart", "docuend"
+    };
     size_t k;
     if (*p != '#')
         return 0;
@@ -1804,6 +1808,31 @@ static void l1_static_diags(L1Doc *d)
         int diff;
 
         strip_comment(s, buf, sizeof(buf));
+
+        /* strip_comment drops unknown "#..." lines, so validate directives
+         * against the raw line (a '#' after code is a comment, not a
+         * directive) */
+        {
+            const char *raw = s;
+            while (*raw == ' ' || *raw == '\t')
+                raw++;
+            if (*raw == '#' && !l1_is_preprocessor_directive(raw)) {
+                int start = (int)(raw - s);
+                int n = 1;
+                char dname[128];
+                char errmsg[256];
+                while (raw[n] && !isspace((unsigned char)raw[n]) &&
+                       raw[n] != '<' && raw[n] != '"' &&
+                       n < (int)sizeof(dname) - 1)
+                    n++;
+                snprintf(dname, sizeof(dname), "%.*s", n, raw);
+                snprintf(errmsg, sizeof(errmsg),
+                         "unknown preprocessor directive '%s' "
+                         "(valid: #var, #func, #define, #include)", dname);
+                diag_add(d, L1SEV_ERROR, errmsg, i, start, i,
+                         start + l1_utf8_to_utf16(raw, n), NULL);
+            }
+        }
 
         diff = l1_count_parens(buf, &empty_bracket);
         if (diff != 0) {
