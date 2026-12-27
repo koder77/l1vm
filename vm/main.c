@@ -59,6 +59,8 @@ U1 silent_run = 0;				// switch startup and status messages of: "-q" flag on she
 
 U1 bytecode_hot_reload = 0;     // used in run  bytecode main function, if set then the new rogram bytecode will be run!
 
+U1 allow_mb_off = 0;            // if switched it to 1 by the user CLI argument, then a unsafe code block can disable memory bounds check!
+
 typedef S8 (*dll_func)(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 
 struct module
@@ -2429,15 +2431,19 @@ S2 run (void *arg)
 
 		case 39:
 			// set memory bounds check for variable push/pull on
-			do_memory_bounds_check = 1;
-
+			if (allow_mb_off == 1) // set by CLI flag
+			{
+				do_memory_bounds_check = 1;
+	        }
 			eoffs = 5;
 			break;
 
 		case 40:
 			// set memory bounds check for variables push/pul off
-			do_memory_bounds_check = 0;
-
+			if (allow_mb_off == 1) // set by CLI flag
+			{
+				do_memory_bounds_check = 0;
+			}
 			eoffs = 5;
 			break;
 
@@ -3271,12 +3277,13 @@ void free_modules (void)
 
 void show_info (void)
 {
-	printf ("l1vm <program> [-C cpu_cores] [-S stacksize] [-D local_data_entries] [-q] [-p run priority (-20 - 19)] <-args> <cmd args>\n");
+	printf ("l1vm <program> [-C cpu_cores] [-S stacksize] [-D local_data_entries] [-q] [-p run priority (-20 - 19)] [-allow-mb-off] <-args> <cmd args>\n");
 	printf ("-C cores : set maximum of threads that can be run\n");
 	printf ("-S stacksize : set the stack size\n");
 	printf ("-D local data entries: for thread local data\n");
 	printf ("-q : quiet run, don't show welcome messages\n");
-	printf ("-p : set run priority, -20 = highest, 19 = lowest priority\n\n");
+	printf ("-p : set run priority, -20 = highest, 19 = lowest priority\n");
+	printf ("-allow-mb-off : if set then programs can switch of memory bounds check in unsafe blocks\n\n");
 	printf ("program arguments for the program must be set by '-args':\n");
 	printf ("l1vm programname -args foo bar\n");
     printf ("\nDonate at: https://ko-fi.com/P5P2Y3KP\n");
@@ -3422,6 +3429,11 @@ void show_run_info (void)
 
 	#if BOUNDSCHECK
 		printf (">> boundscheck << ");
+
+		if (allow_mb_off == 1)
+		{
+			printf ("[ can be disabled in unsafe blocks ] ");
+		}
 	#endif
 
 	#if DIVISIONCHECK
@@ -3631,6 +3643,13 @@ int l1vm_run_program (char *program_name, int ac, char *av[])
 											show_info ();
 											cleanup ();
 											exit (1);
+										}
+									}
+									if (arglen == 13)
+									{
+										if (strcmp (av[i], "-allow-mb-off" == 0)
+										{
+											allow_mb_off = 1;
 										}
 									}
 								}
@@ -3915,6 +3934,13 @@ int main (int ac, char *av[])
 											show_info ();
 											cleanup ();
 											exit (1);
+										}
+									}
+									if (arglen == 13)
+									{
+										if (strcmp (av[i], "-allow-mb-off") == 0)
+										{
+											allow_mb_off = 1;
 										}
 									}
 								}
