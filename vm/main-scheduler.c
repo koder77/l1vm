@@ -2671,6 +2671,24 @@ if (silent_run == 0)
             cpu[cpuc].eoffs = 5;
 			break;
 
+#if JIT_COMPILER
+			case 250:
+			    ep = cpu[cpuc].ep;
+
+				arg2 = code[ep + 2];
+				cpu[cpuc].regi[arg2] = 1;
+				cpu[cpuc].eoffs = 5;
+				break;
+#else
+			case 250:
+				ep = cpu[cpuc].ep;
+
+				arg2 = code[ep + 2];
+				cpu[cpuc].regi[arg2] = 0;
+				cpu[cpuc].eoffs = 5;
+				break;
+#endif
+
 		case 251:
 			// set overflow on double reg
 			ep = cpu[cpuc].ep;

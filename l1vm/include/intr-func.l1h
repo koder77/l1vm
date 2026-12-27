@@ -48,6 +48,7 @@
 >> JIT-compiler
 #func run_jit_comp (iSLAB, iELAB, iCODE) :(253 iSLAB iELAB iCODE intr0)
 #func run_jit_code (iCODE) :(254 iCODE 0 0 intr0)
+#func jit_available (iRET) :(250 iRET 0 0 intr0)
 >> variable range checks
 #func range_int (iVAR, iMIN, iMAX) :(28 iVAR iMIN iMAX intr0)
 #func range_double (dVAR, dMIN, dMAX) :(29 dVAR dMIN dMAX intr0)

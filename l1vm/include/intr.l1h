@@ -42,6 +42,7 @@
 >> JIT-compiler
 #func run_jit_comp (SLAB, ELAB, CODE) :(253 SLAB ELAB CODE intr0)
 #func run_jit_code (CODE) :(254 CODE 0 0 intr0)
+#func jit_available (RET) :(250 RET 0 0 intr0)
 >> variable range checks
 #func range_int (VAR, MIN, MAX) :(28 VAR MIN MAX intr0)
 #func range_double (VAR, MIN, MAX) :(29 VAR MIN MAX intr0)

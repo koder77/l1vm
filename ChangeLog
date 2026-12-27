@@ -1,3 +1,9 @@
+L1VM (4.0.3)
+	L1VM/L1VMS: new interrupt: "jit_available" it returns 1 if the JIT-compiler is available.
+	And 0 if not. This makes it possible to run code which can select one valid code path at runtime.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Sun 27 December 2026 23:57 +010
+
 L1VM (4.0.2)
 	L1VM/L1VMS: new CLI flag: -allow-mb-off
 	If it is set then a program can disable the memory bounds check in a unsafe code block.

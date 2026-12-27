@@ -2467,6 +2467,20 @@ S2 run (void *arg)
             eoffs = 5;
 			break;
 
+#if JIT_COMPILER
+			case 250:
+				arg2 = code[ep + 2];
+				regi[arg2] = 1;
+				eoffs = 5;
+				break;
+#else
+			case 250:
+				arg2 = code[ep + 2];
+				regi[arg2] = 0;
+				eoffs = 5;
+				break;
+#endif
+
 		case 251:
 			// set overflow on double reg
 			arg2 = code[ep + 2];
