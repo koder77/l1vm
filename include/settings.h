@@ -55,6 +55,9 @@
 // switch this only to 1 if you know the risks!!! see vm/modules/process module source code for more!
 // You have to create a new user "l1vm" with no "sudo" and "su" rights, to make this safe!
 // See "process" module!
+// With 1 a shell command runs as: sudo -u l1vm sh -c -- '<command>'
+// The user who runs the VM needs a sudoers rule for that, for example:
+//   vmuser ALL=(l1vm) NOPASSWD: /usr/bin/sh   (the path sudo finds "sh" at)
 #define PROCESS_L1VM_USER         0 // switch to one if user: l1vm is on your system!
 
 // VM: max sizes of code, 0 = no limit
