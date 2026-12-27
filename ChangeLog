@@ -1,3 +1,11 @@
+L1VM (4.0.2)
+	L1VM/L1VMS: new CLI flag: -allow-mb-off
+	If it is set then a program can disable the memory bounds check in a unsafe code block.
+	This was possible before in a program. Set this flag if you run your own program.
+	And leave it unset if you run unknown code.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Sun 27 December 2026 15:37 +010
+
 L1VM (4.0.1)
 	VM: bytecoder loader bugfixes by sysdef.
 	VM: process module bugfixes by sysdef.
