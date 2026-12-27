@@ -551,7 +551,7 @@ int linter_printf (const char *fmt, ...)
 
     va_start (ap, fmt);
     va_copy (ap2, ap);
-    n = vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
+    (void) vsnprintf ((char *) buf, sizeof (buf), fmt, ap);
     va_end (ap);
 
     // Diagnostics printed while the interprocedural sandbox runs are captured
@@ -2451,6 +2451,11 @@ struct flow_state
     struct flow_var *v;
     S8 stack_depth ALIGN;
     U1 stack_known;
+    U1 vstack_known;            // value stack snapshot agrees across paths
+    S2 vstack_ind;              // captured ip_vstack_ind
+    S2 vstack_floor;            // captured ip_vstack_floor
+    S2 vstack_count;            // entries above the floor
+    struct int_range *vstack;   // captured ranges above the floor
 };
 
 #define FRAME_IF        1
@@ -2644,13 +2649,20 @@ S2 same_operand_truth (U1 *op)
     return (-1);
 }
 
-void warn_condition_truth (S2 truth, U1 *line)
+void warn_condition_truth (S2 truth, U1 is_if_plus, U1 *line)
 {
     linter_warnings++;
     warn_line_mark (linenum);
     if (truth == 1)
     {
-        printf ("linter error: logical bug: condition is always true, the else branch is dead code!\n");
+        if (is_if_plus == 1)
+        {
+            printf ("linter error: logical bug: condition is always true, the else branch is dead code!\n");
+        }
+        else
+        {
+            printf ("linter error: logical bug: condition is always true, the if body always executes (condition is redundant)!\n");
+        }
     }
     else
     {
@@ -2836,14 +2848,49 @@ void free_flow_state (struct flow_state *s)
         free (s->v);
         s->v = NULL;
     }
+    if (s->vstack != NULL)
+    {
+        free (s->vstack);
+        s->vstack = NULL;
+    }
     s->n = 0;
     s->stack_depth = 0;
     s->stack_known = 1;
+    s->vstack_known = 0;
+    s->vstack_count = 0;
 }
 
 S2 capture_flow_state (struct flow_state *s)
 {
     S8 i ALIGN;
+
+    // snapshot the interprocedural value stack so branch/label joins cannot
+    // carry a stpush value from one path into an unrelated stpop on another
+    s->vstack_known = 0;
+    s->vstack = NULL;
+    s->vstack_count = 0;
+    s->vstack_floor = ip_vstack_floor;
+    s->vstack_ind = ip_vstack_ind;
+    if (ip_vstack_ind > ip_vstack_floor)
+    {
+        S2 cnt = (S2) (ip_vstack_ind - ip_vstack_floor);
+        S2 k;
+
+        s->vstack = (struct int_range *) calloc ((size_t) cnt, sizeof (struct int_range));
+        if (s->vstack != NULL)
+        {
+            for (k = 0; k < cnt; k++)
+            {
+                s->vstack[k] = ip_vstack[ip_vstack_floor + 1 + k];
+            }
+            s->vstack_count = cnt;
+            s->vstack_known = 1;
+        }
+    }
+    else
+    {
+        s->vstack_known = 1;
+    }
 
     s->n = vars_ind + 1;
     s->stack_depth = flow_stack_depth;
@@ -2920,6 +2967,49 @@ void restore_flow_state (const struct flow_state *s)
     }
     flow_stack_depth = s->stack_depth;
     flow_stack_known = s->stack_known;
+
+    if (s->vstack_known == 1 && s->vstack_floor == ip_vstack_floor &&
+        s->vstack_count == s->vstack_ind - s->vstack_floor)
+    {
+        S2 k;
+
+        ip_vstack_ind = s->vstack_ind;
+        for (k = 0; k < s->vstack_count; k++)
+        {
+            ip_vstack[ip_vstack_floor + 1 + k] = s->vstack[k];
+        }
+    }
+    else
+    {
+        // no reliable value stack on this path
+        ip_vstack_ind = ip_vstack_floor;
+    }
+}
+
+// 1 when two captured states have identical interprocedural value stacks
+U1 flow_vstack_same (const struct flow_state *a, const struct flow_state *b)
+{
+    S2 k;
+
+    if (a->vstack_known != 1 || b->vstack_known != 1 ||
+        a->vstack_floor != b->vstack_floor ||
+        a->vstack_ind != b->vstack_ind ||
+        a->vstack_count != b->vstack_count)
+    {
+        return (0);
+    }
+    for (k = 0; k < a->vstack_count; k++)
+    {
+        const struct int_range *ra = &a->vstack[k];
+        const struct int_range *rb = &b->vstack[k];
+
+        if (ra->known != rb->known ||
+            (ra->known == 1 && (ra->lo != rb->lo || ra->hi != rb->hi)))
+        {
+            return (0);
+        }
+    }
+    return (1);
 }
 
 // merge the state "b" into the state "a". a and b are not modified.
@@ -3079,6 +3169,22 @@ void merge_flow_states_to_current (const struct flow_state *a, const struct flow
     {
         flow_stack_known = 0;
     }
+
+    // value stack: only keep entries on which both paths agree
+    if (flow_vstack_same (a, b) == 1)
+    {
+        S2 k;
+
+        ip_vstack_ind = a->vstack_ind;
+        for (k = 0; k < a->vstack_count; k++)
+        {
+            ip_vstack[a->vstack_floor + 1 + k] = a->vstack[k];
+        }
+    }
+    else
+    {
+        ip_vstack_ind = ip_vstack_floor;
+    }
 }
 
 // merge a second state into an already captured state (used for label joins)
@@ -3162,6 +3268,12 @@ void merge_into_captured_state (struct flow_state *a, const struct flow_state *b
         {
             a->stack_known = 0;
         }
+    }
+
+    /* value stack: only keep entries on which both paths agree */
+    if (flow_vstack_same (a, b) == 0)
+    {
+        a->vstack_known = 0;
     }
 }
 
@@ -4057,17 +4169,12 @@ S2 refine_condition (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 truth)
         }
     }
 
-    if ((lr.known == 1 || rr.known == 1) && is_ident_start (lop[0]) == 1 &&
+    // the left operand can only be refined against a known right-hand range;
+    // using lr here would compare the variable against its own range
+    if (rr.known == 1 && is_ident_start (lop[0]) == 1 &&
         token_is_keyword (lop) == 0)
     {
-        if (rr.known == 1)
-        {
-            rr_ret = range_refine_compare (lop, tokens[op], rr.lo, rr.hi, truth);
-        }
-        else
-        {
-            rr_ret = range_refine_compare (lop, tokens[op], lr.lo, lr.hi, truth);
-        }
+        rr_ret = range_refine_compare (lop, tokens[op], rr.lo, rr.hi, truth);
         if (rr_ret == 2)
         {
             return (2);
@@ -4373,6 +4480,7 @@ void reset_flow_analysis (void)
     pending_result = 0;
     pending_result_min = 0;
     pending_result_max = -1;
+    ip_vstack_ind = ip_vstack_floor;
     flow_loop_widen = 0;
 }
 
@@ -4469,6 +4577,30 @@ S2 condition_variable_truth (S2 nt, U1 tokens[][MAXSTRLEN + 1], const char *keyw
 
 void check_heap_leaks_at_return (U1 *line);
 
+void flow_invalidate_shared_globals (void)
+{
+    S8 i ALIGN;
+
+    for (i = 0; i <= vars_ind; i++)
+    {
+        /*
+         * Variables declared in main are globals visible to all threads.
+         * A lock/unlock or thread boundary means another thread may have
+         * changed them, so forget inferred values/ranges.
+         */
+        if (strcmp ((const char *) vars[i].decl_func, "main") == 0)
+        {
+            vars[i].range_known = 0;
+            vars[i].value_known = 0;
+            vars[i].dvalue_known = 0;
+            vars[i].may_zero = 0;
+            vars[i].str_len_known = 0;
+            vars[i].ptr_off_known = 0;
+            vars[i].pointer_null = 0;
+        }
+    }
+}
+
 // Handle structured control flow and label joins. Returns 1 if the line is a
 // pure control line and should not be analyzed further, 0 otherwise.
 U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
@@ -4489,6 +4621,9 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
     U1 has_while = 0;
     U1 has_return = 0;
     U1 has_case = 0;
+    U1 has_globallock = 0;
+    U1 has_globalunlock = 0;
+    U1 has_thread = 0;
     S2 jmp_label = -1;
     U1 is_jmp = 0;
     U1 is_jmpi = 0;
@@ -4513,6 +4648,19 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         if (strcmp ((const char *) tokens[i], "jmp") == 0) is_jmp = 1;
         if (strcmp ((const char *) tokens[i], "jmpi") == 0) is_jmpi = 1;
         if (strcmp ((const char *) tokens[i], "?") == 0) has_case = 1;
+        if (strcmp ((const char *) tokens[i], "globallock") == 0) has_globallock = 1;
+        if (strcmp ((const char *) tokens[i], "globalunlock") == 0) has_globalunlock = 1;
+        if (strcmp ((const char *) tokens[i], "thread") == 0) has_thread = 1;
+        if (strcmp ((const char *) tokens[i], "intr1") == 0)
+        {
+            /* preprocessed macro form: ( <code> ... 0 0 intr1 ) */
+            if (nt > 2)
+            {
+                if (strcmp ((const char *) tokens[1], "0") == 0) has_thread = 1;
+                if (strcmp ((const char *) tokens[1], "6") == 0) has_globallock = 1;
+                if (strcmp ((const char *) tokens[1], "7") == 0) has_globalunlock = 1;
+            }
+        }
     }
 
     // function boundaries reset the intra-procedural analysis
@@ -4569,10 +4717,13 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         // missing on at least one path.
         flow_missing_return = 0;
         if (flow_reachable == 1 &&
-            strcmp ((const char *) function_name_current, "main") != 0 &&
-            get_return_index (function_name_current) != -1)
+            strcmp ((const char *) function_name_current, "main") != 0)
         {
-            flow_missing_return = 1;
+            S2 ri = get_return_index (function_name_current);
+            if (ri != -1 && return_args[ri].args > 0)
+            {
+                flow_missing_return = 1;
+            }
         }
         /* strict mode: stack/frame integrity at function end */
         if (strict_mode == 1 && flow_reachable == 1 && flow_stack_known == 1 &&
@@ -4604,6 +4755,16 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
         ip_vstack_ind = -1;
         ip_vstack_floor = -1;
         return (0);
+    }
+
+    /*
+     * A thread launch or entering a critical section means shared globals
+     * may be changed by another thread. Forget inferred values/ranges so
+     * conditions on globals are not proven with stale single-thread state.
+     */
+    if (has_thread == 1 || has_globallock == 1 || has_globalunlock == 1)
+    {
+        flow_invalidate_shared_globals ();
     }
 
     if (flow_reachable == 0)
@@ -4760,27 +4921,31 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
             // the comparison only uses compile time constants.
             trust = (U1) (cond_stable == 1 || flow_logic_strict == 1);
 
-            if (trust == 1 && cond == 1)
             {
-                f->cond_truth = 1;
-                if (flow_inside_loop () == 0)
+                U1 is_if_plus = (U1) (line_has_token (nt, tokens, "if+") == 1);
+
+                if (trust == 1 && cond == 1)
                 {
-                    warn_condition_truth (1, line);
+                    f->cond_truth = 1;
+                    if (flow_inside_loop () == 0)
+                    {
+                        warn_condition_truth (1, is_if_plus, line);
+                    }
                 }
-            }
-            else if (trust == 1 && (cond == 0 || rc == 2))
-            {
-                f->cond_truth = 0;
-                flow_reachable = 0;
-                flow_dead_branch = 1;
-                if (flow_inside_loop () == 0)
+                else if (trust == 1 && (cond == 0 || rc == 2))
                 {
-                    warn_condition_truth (0, line);
+                    f->cond_truth = 0;
+                    flow_reachable = 0;
+                    flow_dead_branch = 1;
+                    if (flow_inside_loop () == 0)
+                    {
+                        warn_condition_truth (0, is_if_plus, line);
+                    }
                 }
-            }
-            else
-            {
-                f->cond_truth = -1;
+                else
+                {
+                    f->cond_truth = -1;
+                }
             }
 
             if (rc == 2 && trust == 0)
@@ -5031,6 +5196,8 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 if (f->has_then == 0)
                 {
                     f->then_state = cur;
+                    cur.v = NULL;
+                    cur.vstack = NULL;
                     f->has_then = 1;
                 }
                 else
@@ -5078,6 +5245,11 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 merged.n = f->then_state.n;
                 merged.stack_depth = f->then_state.stack_depth;
                 merged.stack_known = f->then_state.stack_known;
+                merged.vstack = f->then_state.vstack;
+                merged.vstack_known = f->then_state.vstack_known;
+                merged.vstack_ind = f->then_state.vstack_ind;
+                merged.vstack_floor = f->then_state.vstack_floor;
+                merged.vstack_count = f->then_state.vstack_count;
                 merge_flow_states_to_current (&f->pre, &merged);
             }
             free_flow_state (&cur);
@@ -5136,6 +5308,9 @@ U1 handle_flow_control (S2 nt, U1 tokens[][MAXSTRLEN + 1], U1 *line)
                 then_state = f->then_state;
                 f->then_state.v = NULL;
                 f->then_state.n = 0;
+                f->then_state.vstack = NULL;
+                f->then_state.vstack_known = 0;
+                f->then_state.vstack_count = 0;
                 have_then = 1;
             }
             else if (f->has_else == 0 && f->cond_truth != 0)
@@ -6845,6 +7020,10 @@ S2 safety_check_line (U1 *line)
             }
 
             // remember the pushed value ranges for later stpop / return
+            // inside a sandbox. In the main pass, stpush belongs to the
+            // analysed program itself and must not be popped by an unrelated
+            // stpop of a library call's return value.
+            if (ip_sandbox_active == 1)
             {
                 S2 go = -1;
                 S2 gc = -1;
@@ -9197,10 +9376,14 @@ S2 parse_line (U1 *line)
         function_index = get_function_index (name);
         if (function_index == -1)
         {
-            if (func_strict == 1)
+            /* also accept functions collected in the pre-pass (e.g. lib funcs defined later in merged file) */
+            if (ip_find_func (name) == -1)
             {
-                printf ("parse_line: set call function not set: '%s'!\n", name);
-                return (1);
+                if (func_strict == 1)
+                {
+                    printf ("parse_line: set call function not set: '%s'!\n", name);
+                    return (1);
+                }
             }
         }
 

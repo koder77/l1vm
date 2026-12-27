@@ -46,6 +46,8 @@ else
   mkdir ~/l1vm/bin
 fi
 
+cd ..
+
 # check if zerobuild installed into ~/bin
 FILE=~/l1vm/bin/zerobuild
 if test -f "$FILE"; then
@@ -90,7 +92,7 @@ else
 fi
 
 cd ../vm
-if zerobuild zerobuild-nojit.txt force; then
+if zerobuild zerobuild-nojit-freebsd.txt force; then
 	echo "l1vm build ok!"
 else
 	echo "l1vm build error!"
@@ -116,6 +118,8 @@ fi
 
 cd ../
 
+cd l1vm
+
 echo "all modules installed. building programs..."
 chmod +x *.sh
 if sh ./build-all.sh; then
@@ -123,6 +127,8 @@ if sh ./build-all.sh; then
 else
 	echo "building programs FAILED!"
 fi
+
+cd ..
 
 echo "checking for ~/l1vm directory..."
 

@@ -12,4 +12,4 @@ linker = ld
 aflags = "cru"
 
 cflags = "-fPIC -O3 -fomit-frame-pointer -Wall -DMPFR_USE_INTMAX_T -DMPFR_USE_NO_MACRO"
-lflags = "-shared -L/usr/local/lib -lstdc++fs -lmpfr -lgmp"
+lflags = "-shared -L/usr/local/lib -lmpfr -lgmp"

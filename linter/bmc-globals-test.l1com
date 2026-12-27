@@ -1,0 +1,50 @@
+// Regression fixture: global data propagation for the solver.
+//
+// Arrays and constants declared at the top level (outside any function)
+// are shared by every function. The solver propagates their dimensions
+// into all parts so bounds checks reach accesses in functions that do
+// not repeat the declaration, and it must stay silent on indices whose
+// provenance an opaque call has tainted.
+(set byte 40 g_arr 0)
+(set const-int64 1 g_limit 10)
+
+(main func)
+    (set const-int64 1 zero 0)
+    (255 zero 0 0 intr0)
+(funcend)
+
+// clean global array access: offset 4 is inside the 40 bytes -> PASS
+(gt_safe func)
+    (set int64 1 ga_off 4)
+// lint-off
+    (g_arr [ ga_off ] ga_a =)
+// lint-on
+    (ga_a stpush)
+    (return)
+(funcend)
+
+// clean global array access: offset 40 exceeds the 40 bytes -> FAIL
+(gt_range func)
+    (set int64 1 gb_off 40)
+// lint-off
+    (g_arr [ gb_off ] gb_a =)
+// lint-on
+    (gb_a stpush)
+    (return)
+(funcend)
+
+// tainted after opaque call: index comes from a popped stack slot -> silent
+(gt_tainted func)
+    (set int64 1 gc_idx 1)
+    (:opaque_helper call)
+    (gc_idx stpopi)
+// lint-off
+    (g_arr [ gc_idx ] gc_a =)
+// lint-on
+    (gc_a stpush)
+    (return)
+(funcend)
+
+(opaque_helper func)
+    (return)
+(funcend)

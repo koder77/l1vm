@@ -200,12 +200,32 @@ struct sv_part
     struct sv_node *body;
 };
 
+struct sv_val
+{
+    Z3_ast ast;
+    U1 is_bool;
+    U1 is_fp;                     /* 1 = fp64 value, 0 = bv64 (or bool) */
+    U1 ok;
+    U1 clean;                     /* 1 = exact for all executions reaching here */
+};
+
+struct sv_env;
+
+static struct sv_val sv_val_unknown (void);
+static void sv_stack_clear (struct sv_env *e);
+static U1 sv_stack_push (struct sv_env *e, struct sv_val v);
+static struct sv_val sv_stack_pop (struct sv_env *e);
+
 struct sv_env
 {
     Z3_ast *v;
+    U1 *clean;                  /* 1 = v[i] exact, 0 = fresh/over-approximated */
     Z3_ast pc;
     U1 precise;
     U1 esc;
+    struct sv_val *stack;       /* symbolic expression stack (stpush / stpop) */
+    S2 stack_n;
+    S2 stack_cap;
 };
 
 struct sv_list
@@ -243,14 +263,6 @@ struct sv_ctx
 /* forward declaration: div/shift checks report before sv_report is defined */
 static void sv_report (struct sv_ctx *c, U1 kind, U1 reason,
                        const char *short_name, const char *msg);
-
-struct sv_val
-{
-    Z3_ast ast;
-    U1 is_bool;
-    U1 is_fp;                     /* 1 = fp64 value, 0 = bv64 (or bool) */
-    U1 ok;
-};
 
 /* ------------------------------------------------------------------------- */
 /* named verification conditions                                             */
@@ -842,11 +854,19 @@ static Z3_ast sv_fresh_var (struct sv_ctx *c, struct sv_part *p,
     {
         char buf[MAXSTRLEN + 64];
 
+        if (e->clean != NULL && vi >= 0)
+        {
+            e->clean[vi] = 0;
+        }
         c->fresh++;
         snprintf (buf, sizeof (buf), "%s@%s!%lld",
                   (const char *) p->vars[vi].name, (const char *) p->name,
                   (long long) c->fresh);
         return Z3_mk_fresh_const (c->z3, buf, c->fp64);
+    }
+    if (e->clean != NULL && vi >= 0)
+    {
+        e->clean[vi] = 0;
     }
     x = sv_fresh (c, p, p->vars[vi].name);
     switch (p->vars[vi].type)
@@ -899,8 +919,11 @@ static struct sv_env *sv_env_new (struct sv_ctx *c, struct sv_part *p)
         return (NULL);
     }
     e->v = (Z3_ast *) calloc ((size_t) p->nvars + 1, sizeof (Z3_ast));
-    if (e->v == NULL)
+    e->clean = (U1 *) calloc ((size_t) p->nvars + 1, sizeof (U1));
+    if (e->v == NULL || e->clean == NULL)
     {
+        free (e->v);
+        free (e->clean);
         free (e);
         c->truncated = 1;
         return (NULL);
@@ -912,10 +935,50 @@ static struct sv_env *sv_env_new (struct sv_ctx *c, struct sv_part *p)
     return (e);
 }
 
+static void sv_stack_clear (struct sv_env *e)
+{
+    e->stack_n = 0;
+}
+
+static U1 sv_stack_push (struct sv_env *e, struct sv_val v)
+{
+    struct sv_val *ns;
+    S2 nc;
+
+    if (e->stack_n >= e->stack_cap)
+    {
+        nc = e->stack_cap == 0 ? 16 : e->stack_cap * 2;
+        if (nc > 256)
+        {
+            return (0);
+        }
+        ns = (struct sv_val *) realloc (e->stack,
+                                        (size_t) nc * sizeof (struct sv_val));
+        if (ns == NULL)
+        {
+            return (0);
+        }
+        e->stack = ns;
+        e->stack_cap = nc;
+    }
+    e->stack[e->stack_n++] = v;
+    return (1);
+}
+
+static struct sv_val sv_stack_pop (struct sv_env *e)
+{
+    if (e->stack_n <= 0)
+    {
+        return (sv_val_unknown ());
+    }
+    return (e->stack[--e->stack_n]);
+}
+
 static struct sv_env *sv_env_clone (struct sv_ctx *c, struct sv_part *p,
                                     struct sv_env *src)
 {
     struct sv_env *e = sv_env_new (c, p);
+    S2 k;
 
     if (e == NULL)
     {
@@ -924,10 +987,26 @@ static struct sv_env *sv_env_clone (struct sv_ctx *c, struct sv_part *p,
     if (p->nvars > 0 && src->v != NULL)
     {
         memcpy (e->v, src->v, (size_t) p->nvars * sizeof (Z3_ast));
+        if (src->clean != NULL)
+        {
+            memcpy (e->clean, src->clean, (size_t) p->nvars * sizeof (U1));
+        }
     }
     e->pc = src->pc;
     e->precise = src->precise;
     e->esc = src->esc;
+    if (src->stack_n > 0)
+    {
+        for (k = 0; k < src->stack_n; k++)
+        {
+            if (sv_stack_push (e, src->stack[k]) == 0)
+            {
+                sv_stack_clear (e);
+                e->precise = 0;
+                break;
+            }
+        }
+    }
     return (e);
 }
 
@@ -974,8 +1053,14 @@ static void sv_env_havoc_all (struct sv_ctx *c, struct sv_part *p,
         if (p->vars[i].modeled == 1 && p->vars[i].is_const == 0)
         {
             e->v[i] = sv_fresh_var (c, p, e, i);
+            if (e->clean != NULL)
+            {
+                e->clean[i] = 0;
+            }
         }
     }
+    /* An opaque call may consume or push arbitrary stack slots. */
+    sv_stack_clear (e);
     if (set_imprecise == 1)
     {
         e->precise = 0;
@@ -1007,7 +1092,11 @@ static U1 sv_intr0_no_write (S2 op)
         case 21:
         case 22:
         case 23:
+        case 26:
         case 27:
+        case 28:
+        case 29:
+        case 30:
         case 255:
             return (1);
         default:
@@ -1015,9 +1104,94 @@ static U1 sv_intr0_no_write (S2 op)
     }
 }
 
+/* Effect classes of the intr1 opcodes. intr1 carries the vcpu scheduling,
+ * mutex and thread-local data window intrinsics, and most of them write at
+ * most one operand slot. Verified against the intr1 dispatch table in
+ * vm/main-scheduler.c (the l1vms VM that implements the vcpu intrinsics):
+ *   SV_I1_NOWRITE  provably never assigns to a regi/regd slot: 6
+ *                  (globallock), 7 (globalunlock), 8 (data_local_alloc -
+ *                  fills the thread-local copy; variables still read the
+ *                  global window until 9 switches it), 16 (set exit
+ *                  request), 20 (stop vcpu), 23 (scheduler_max)
+ *   SV_I1_TARGET   assigns to exactly one operand variable: 4 (get_cpu),
+ *                  5 (free_cpus), 17 (check exit request), 19 (vcpu_RUN -
+ *                  the second operand, the vcpu number variable), 22
+ *                  (vcpu_JOIN)
+ *   SV_I1_ESCAPE   stops the current vcpu, no later instruction of this
+ *                  part runs: 21 (vcpu_EXIT), 255 (thread exit)
+ * Everything else (the data window switches 9/10, cpu spawn, bytecode
+ * reload, unknown opcodes, ...) may change the meaning or the value of
+ * arbitrary variables and still havocs the environment. */
+#define SV_I1_HAVOC   0
+#define SV_I1_NOWRITE 1
+#define SV_I1_TARGET  2
+#define SV_I1_ESCAPE  3
+
+static U1 sv_intr1_kind (S2 op)
+{
+    switch (op)
+    {
+        case 4:
+        case 5:
+        case 17:
+        case 19:
+        case 22:
+            return (SV_I1_TARGET);
+        case 6:
+        case 7:
+        case 8:
+        case 16:
+        case 20:
+        case 23:
+            return (SV_I1_NOWRITE);
+        case 21:
+        case 255:
+            return (SV_I1_ESCAPE);
+        default:
+            return (SV_I1_HAVOC);
+    }
+}
+
+/* Operand position of the single variable written by a SV_I1_TARGET opcode:
+ * vcpu_RUN (19) writes its second operand (the vcpu number variable), all
+ * other targeted opcodes write their first operand. */
+static S2 sv_intr1_target_idx (S2 op)
+{
+    return (op == 19 ? 3 : 2);
+}
+
+/* Havoc the single variable an intr1 writes and keep every other modeled
+ * variable precise. The intr1 does not touch the value stack, so the
+ * symbolic stack survives too. When the target operand is not a modeled
+ * variable of this part (a constant, a foreign name, a bare slot), the
+ * written location is unknown and the environment havocs fully to stay
+ * sound. */
+static void sv_env_havoc_target (struct sv_ctx *c, struct sv_part *p,
+                                 struct sv_env *e, U1 *name)
+{
+    S2 vi = sv_find_var (p, name);
+
+    if (vi < 0)
+    {
+        sv_env_havoc_all (c, p, e, 1);
+        return;
+    }
+    if (p->vars[vi].modeled == 1 && p->vars[vi].is_const == 0)
+    {
+        /* sv_fresh_var taints the variable: it clears the clean flag */
+        e->v[vi] = sv_fresh_var (c, p, e, vi);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* expressions                                                               */
 /* ------------------------------------------------------------------------- */
+
+static struct sv_val sv_val_exact (struct sv_val v, U1 clean)
+{
+    v.clean = (U1) (v.ok == 1 && clean == 1);
+    return (v);
+}
 
 static struct sv_val sv_val_unknown (void)
 {
@@ -1027,6 +1201,7 @@ static struct sv_val sv_val_unknown (void)
     v.is_bool = 0;
     v.is_fp = 0;
     v.ok = 0;
+    v.clean = 0;
     return (v);
 }
 
@@ -1038,6 +1213,7 @@ static struct sv_val sv_val_bv (Z3_ast a)
     v.is_bool = 0;
     v.is_fp = 0;
     v.ok = (U1) (a != NULL);
+    v.clean = 0;
     return (v);
 }
 
@@ -1049,6 +1225,7 @@ static struct sv_val sv_val_bool (Z3_ast a)
     v.is_bool = 1;
     v.is_fp = 0;
     v.ok = (U1) (a != NULL);
+    v.clean = 0;
     return (v);
 }
 
@@ -1060,6 +1237,7 @@ static struct sv_val sv_val_fp (Z3_ast a)
     v.is_bool = 0;
     v.is_fp = 1;
     v.ok = (U1) (a != NULL);
+    v.clean = 0;
     return (v);
 }
 
@@ -1102,10 +1280,11 @@ static U1 sv_is_operator (U1 *tok)
 }
 
 static Z3_ast sv_lookup (struct sv_ctx *c, struct sv_part *p,
-                         struct sv_env *e, U1 *name, U1 *precise)
+                         struct sv_env *e, U1 *name, U1 *precise, U1 *clean)
 {
     S2 i = sv_find_var (p, name);
 
+    *clean = 0;
     if (i < 0)
     {
         *precise = 0;
@@ -1120,6 +1299,7 @@ static Z3_ast sv_lookup (struct sv_ctx *c, struct sv_part *p,
     {
         e->v[i] = sv_fresh_var (c, p, e, i);
     }
+    *clean = (e->clean != NULL) ? e->clean[i] : 0;
     return (e->v[i]);
 }
 
@@ -1140,6 +1320,7 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
     Z3_ast a;
     Z3_ast b;
     S8 forced = 0;
+    U1 clean;
 
     (void) p;
 
@@ -1147,6 +1328,7 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
     {
         return (sv_val_unknown ());
     }
+    clean = (U1) (l.clean == 1 && r.clean == 1);
 
     /* Floating-point dispatch: "double" operands use IEEE 754 fp64
      * semantics (rounding to nearest, ties to even). A division by zero
@@ -1161,37 +1343,34 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
             return (sv_val_unknown ());
         }
         if (strcmp (op, "+") == 0)
-            return (sv_val_fp (Z3_mk_fpa_add (c->z3, c->rne, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_fp (Z3_mk_fpa_add (c->z3, c->rne, l.ast, r.ast)), clean));
         if (strcmp (op, "-") == 0)
-            return (sv_val_fp (Z3_mk_fpa_sub (c->z3, c->rne, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_fp (Z3_mk_fpa_sub (c->z3, c->rne, l.ast, r.ast)), clean));
         if (strcmp (op, "*") == 0)
-            return (sv_val_fp (Z3_mk_fpa_mul (c->z3, c->rne, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_fp (Z3_mk_fpa_mul (c->z3, c->rne, l.ast, r.ast)), clean));
         if (strcmp (op, "/") == 0)
-            return (sv_val_fp (Z3_mk_fpa_div (c->z3, c->rne, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_fp (Z3_mk_fpa_div (c->z3, c->rne, l.ast, r.ast)), clean));
         if (strcmp (op, "==") == 0)
-            return (sv_val_bool (Z3_mk_fpa_eq (c->z3, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_bool (Z3_mk_fpa_eq (c->z3, l.ast, r.ast)), clean));
         if (strcmp (op, "!=") == 0)
-            return (sv_val_bool (Z3_mk_not (c->z3, Z3_mk_fpa_eq (c->z3, l.ast, r.ast))));
+            return (sv_val_exact (sv_val_bool (Z3_mk_not (c->z3, Z3_mk_fpa_eq (c->z3, l.ast, r.ast))), clean));
         if (strcmp (op, "<") == 0)
-            return (sv_val_bool (Z3_mk_fpa_lt (c->z3, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_bool (Z3_mk_fpa_lt (c->z3, l.ast, r.ast)), clean));
         if (strcmp (op, "<=") == 0)
-            return (sv_val_bool (Z3_mk_fpa_leq (c->z3, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_bool (Z3_mk_fpa_leq (c->z3, l.ast, r.ast)), clean));
         if (strcmp (op, ">") == 0)
-            return (sv_val_bool (Z3_mk_fpa_gt (c->z3, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_bool (Z3_mk_fpa_gt (c->z3, l.ast, r.ast)), clean));
         if (strcmp (op, ">=") == 0)
-            return (sv_val_bool (Z3_mk_fpa_geq (c->z3, l.ast, r.ast)));
+            return (sv_val_exact (sv_val_bool (Z3_mk_fpa_geq (c->z3, l.ast, r.ast)), clean));
         e->precise = 0;
         return (sv_val_unknown ());
     }
 
-    if (e->precise == 0)
-    {
-        forced = 0;
-    }
-    else
-    {
-        forced = 1;
-    }
+    /* A check is based only on values whose model is exact for all real
+     * executions reaching this point. Opaque calls and unconstrained stack
+     * pops taint their results (clean = 0), so checks on those values stay
+     * silent instead of reporting spurious counterexamples. */
+    forced = (clean == 1);
 
     if (strcmp (op, "==") == 0 || strcmp (op, "!=") == 0 ||
         strcmp (op, "<") == 0 || strcmp (op, "<=") == 0 ||
@@ -1210,12 +1389,12 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
         {
             return (sv_val_unknown ());
         }
-        if (strcmp (op, "==") == 0) return (sv_val_bool (Z3_mk_eq (c->z3, a, b)));
-        if (strcmp (op, "!=") == 0) return (sv_val_bool (Z3_mk_not (c->z3, Z3_mk_eq (c->z3, a, b))));
-        if (strcmp (op, "<") == 0) return (sv_val_bool (Z3_mk_bvslt (c->z3, a, b)));
-        if (strcmp (op, "<=") == 0) return (sv_val_bool (Z3_mk_bvsle (c->z3, a, b)));
-        if (strcmp (op, ">") == 0) return (sv_val_bool (Z3_mk_bvsgt (c->z3, a, b)));
-        return (sv_val_bool (Z3_mk_bvsge (c->z3, a, b)));
+        if (strcmp (op, "==") == 0) return (sv_val_exact (sv_val_bool (Z3_mk_eq (c->z3, a, b)), clean));
+        if (strcmp (op, "!=") == 0) return (sv_val_exact (sv_val_bool (Z3_mk_not (c->z3, Z3_mk_eq (c->z3, a, b))), clean));
+        if (strcmp (op, "<") == 0) return (sv_val_exact (sv_val_bool (Z3_mk_bvslt (c->z3, a, b)), clean));
+        if (strcmp (op, "<=") == 0) return (sv_val_exact (sv_val_bool (Z3_mk_bvsle (c->z3, a, b)), clean));
+        if (strcmp (op, ">") == 0) return (sv_val_exact (sv_val_bool (Z3_mk_bvsgt (c->z3, a, b)), clean));
+        return (sv_val_exact (sv_val_bool (Z3_mk_bvsge (c->z3, a, b)), clean));
     }
 
     if (strcmp (op, "&&") == 0 || strcmp (op, "||") == 0)
@@ -1227,8 +1406,8 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
             return (sv_val_unknown ());
         }
         if (strcmp (op, "&&") == 0)
-            return (sv_val_bool (Z3_mk_and (c->z3, 2, (Z3_ast[]) { a, b })));
-        return (sv_val_bool (Z3_mk_or (c->z3, 2, (Z3_ast[]) { a, b })));
+            return (sv_val_exact (sv_val_bool (Z3_mk_and (c->z3, 2, (Z3_ast[]) { a, b })), clean));
+        return (sv_val_exact (sv_val_bool (Z3_mk_or (c->z3, 2, (Z3_ast[]) { a, b })), clean));
     }
 
     a = sv_to_bv (c, l);
@@ -1238,11 +1417,11 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
         return (sv_val_unknown ());
     }
 
-    if (strcmp (op, "+") == 0) return (sv_val_bv (Z3_mk_bvadd (c->z3, a, b)));
-    if (strcmp (op, "-") == 0) return (sv_val_bv (Z3_mk_bvsub (c->z3, a, b)));
-    if (strcmp (op, "*") == 0) return (sv_val_bv (Z3_mk_bvmul (c->z3, a, b)));
-    if (strcmp (op, "&") == 0) return (sv_val_bv (Z3_mk_bvand (c->z3, a, b)));
-    if (strcmp (op, "|") == 0) return (sv_val_bv (Z3_mk_bvor (c->z3, a, b)));
+    if (strcmp (op, "+") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvadd (c->z3, a, b)), clean));
+    if (strcmp (op, "-") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvsub (c->z3, a, b)), clean));
+    if (strcmp (op, "*") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvmul (c->z3, a, b)), clean));
+    if (strcmp (op, "&") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvand (c->z3, a, b)), clean));
+    if (strcmp (op, "|") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvor (c->z3, a, b)), clean));
 
     if (strcmp (op, "/") == 0 || strcmp (op, "%") == 0)
     {
@@ -1299,8 +1478,8 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
                 }
             }
         }
-        if (strcmp (op, "/") == 0) return (sv_val_bv (Z3_mk_bvsdiv (c->z3, a, b)));
-        return (sv_val_bv (Z3_mk_bvsrem (c->z3, a, b)));
+        if (strcmp (op, "/") == 0) return (sv_val_exact (sv_val_bv (Z3_mk_bvsdiv (c->z3, a, b)), clean));
+        return (sv_val_exact (sv_val_bv (Z3_mk_bvsrem (c->z3, a, b)), clean));
     }
 
     if (strcmp (op, "<|") == 0 || strcmp (op, ">|") == 0)
@@ -1336,8 +1515,8 @@ static struct sv_val sv_apply_bin (struct sv_ctx *c, struct sv_part *p,
             }
         }
         if (strcmp (op, "<|") == 0)
-            return (sv_val_bv (Z3_mk_bvshl (c->z3, a, b)));
-        return (sv_val_bv (Z3_mk_bvashr (c->z3, a, b)));
+            return (sv_val_exact (sv_val_bv (Z3_mk_bvshl (c->z3, a, b)), clean));
+        return (sv_val_exact (sv_val_bv (Z3_mk_bvashr (c->z3, a, b)), clean));
     }
 
     return (sv_val_unknown ());
@@ -1429,7 +1608,7 @@ static struct sv_val sv_eval (struct sv_ctx *c, struct sv_part *p,
                 v = strtoll ((const char *) toks[start], &endptr, 10);
                 if (endptr != NULL && *endptr == '\0')
                 {
-                    return (sv_val_bv (sv_num (c, (S8) v)));
+                    return (sv_val_exact (sv_val_bv (sv_num (c, (S8) v)), 1));
                 }
                 return (sv_val_unknown ());
             }
@@ -1441,14 +1620,15 @@ static struct sv_val sv_eval (struct sv_ctx *c, struct sv_part *p,
                 d = strtod ((const char *) toks[start], &endptr);
                 if (endptr != NULL && *endptr == '\0')
                 {
-                    return (sv_val_fp (Z3_mk_fpa_numeral_double
-                                        (c->z3, d, c->fp64)));
+                    return (sv_val_exact (sv_val_fp (Z3_mk_fpa_numeral_double
+                                        (c->z3, d, c->fp64)), 1));
                 }
                 return (sv_val_unknown ());
             }
             if (is_ident_start (toks[start][0]) == 1)
             {
                 U1 keep = e->precise;
+                U1 clean = 0;
                 Z3_ast a;
 
                 if (sv_find_var (p, toks[start]) < 0 &&
@@ -1456,14 +1636,14 @@ static struct sv_val sv_eval (struct sv_ctx *c, struct sv_part *p,
                 {
                     /* bool keyword: the compiler only accepts true/false
                      * as the value of a boolean variable. */
-                    return (sv_val_bv (sv_num (c, 1)));
+                    return (sv_val_exact (sv_val_bv (sv_num (c, 1)), 1));
                 }
                 if (sv_find_var (p, toks[start]) < 0 &&
                     sv_is (toks[start], "false") == 1)
                 {
-                    return (sv_val_bv (sv_num (c, 0)));
+                    return (sv_val_exact (sv_val_bv (sv_num (c, 0)), 1));
                 }
-                a = sv_lookup (c, p, e, toks[start], &e->precise);
+                a = sv_lookup (c, p, e, toks[start], &e->precise, &clean);
 
                 if (keep == 1 && e->precise == 0)
                 {
@@ -1475,10 +1655,10 @@ static struct sv_val sv_eval (struct sv_ctx *c, struct sv_part *p,
 
                     if (vi >= 0 && p->vars[vi].type == DOUBLEFLOAT)
                     {
-                        return (sv_val_fp (a));
+                        return (sv_val_exact (sv_val_fp (a), clean));
                     }
                 }
-                return (sv_val_bv (a));
+                return (sv_val_exact (sv_val_bv (a), clean));
             }
         }
         return (sv_val_unknown ());
@@ -1588,13 +1768,14 @@ static struct sv_val sv_line_condition (struct sv_ctx *c, struct sv_part *p,
             token_is_keyword (toks[1]) == 0 &&
             sv_is (toks[2], ":") == 1)
         {
-            Z3_ast a = sv_lookup (c, p, e, toks[1], &e->precise);
+            U1 clean = 0;
+            Z3_ast a = sv_lookup (c, p, e, toks[1], &e->precise, &clean);
 
             if (a == NULL)
             {
                 return (sv_val_unknown ());
             }
-            return (sv_val_bv (a));
+            return (sv_val_exact (sv_val_bv (a), clean));
         }
         e->precise = 0;
         return (sv_val_unknown ());
@@ -1623,13 +1804,14 @@ static struct sv_val sv_line_condition (struct sv_ctx *c, struct sv_part *p,
         }
         {
             U1 keep = e->precise;
-            Z3_ast a = sv_lookup (c, p, e, toks[m - 1], &e->precise);
+            U1 clean = 0;
+            Z3_ast a = sv_lookup (c, p, e, toks[m - 1], &e->precise, &clean);
             (void) keep;
             if (a == NULL)
             {
                 return (sv_val_unknown ());
             }
-            return (sv_val_bv (a));
+            return (sv_val_exact (sv_val_bv (a), clean));
         }
     }
 
@@ -2451,6 +2633,7 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
             if (vi >= 0 && p->vars[vi].modeled == 1)
             {
                 e->v[vi] = sv_fresh_var (c, p, e, vi);
+                if (e->clean != NULL) e->clean[vi] = 0;
             }
             /* A failed read of "base [ idx ]" leaves the destination with
              * a fresh unconstrained value: a sound over-approximation of
@@ -2487,10 +2670,12 @@ static void sv_apply_group (struct sv_ctx *c, struct sv_part *p,
             if (bv == NULL)
             {
                 e->v[vi] = sv_fresh_var (c, p, e, vi);
+                if (e->clean != NULL) e->clean[vi] = 0;
                 e->precise = 0;
                 return;
             }
             e->v[vi] = bv;
+            if (e->clean != NULL) e->clean[vi] = v.clean;
         }
     }
 }
@@ -2660,6 +2845,7 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
      * queries mirror its three checks: the offset is non-negative, it lies
      * within the array's byte range, and it is aligned to the element size. */
     {
+        U1 prec_before = e->precise;
         struct sv_val v = sv_eval (c, p, e, nt, toks, open + 1, close - 1);
         U1 name[LV_VC_NAME_MAX];
         U1 msg[192];
@@ -2668,18 +2854,25 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
         S8 array_bytes ALIGN =
             p->vars[vi].arr_count * (S8) p->vars[vi].elem_size;
 
-        if (v.ok == 0 || v.is_bool != 0 || v.is_fp != 0 || e->precise == 0)
+        if (v.ok == 0 || v.is_bool != 0 || v.is_fp != 0 || v.clean == 0 ||
+            e->precise == 0)
         {
-            /* Unmodeled or unprovable index: an honest UNKNOWN, no query. */
-            snprintf ((char *) msg, sizeof (msg),
-                      "bounds of the '%.100s' access cannot be proven",
-                      (const char *) toks[open - 1]);
-            snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.bounds.%lld",
-                      c->cur_func, (long long) c->cur_line);
-            name[LV_VC_NAME_MAX - 1] = 0;
-            vc_add (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL,
-                    (const char *) name, (S2) c->cur_line, c->cur_unroll,
-                    LV_VC_UNKNOWN, (const char *) msg, NULL, 0);
+            /* Unmodeled or unprovable index: an honest UNKNOWN on an
+             * otherwise precise path, no query. On paths already made
+             * imprecise by opaque calls, stay silent to avoid flooding the
+             * report with unverifiable obligations. */
+            if (prec_before == 1)
+            {
+                snprintf ((char *) msg, sizeof (msg),
+                          "bounds of the '%.100s' access cannot be proven",
+                          (const char *) toks[open - 1]);
+                snprintf ((char *) name, LV_VC_NAME_MAX, "%.80s.bounds.%lld",
+                          c->cur_func, (long long) c->cur_line);
+                name[LV_VC_NAME_MAX - 1] = 0;
+                vc_add (c, LV_VC_BOUNDS, LV_REASON_STRUCTURAL,
+                        (const char *) name, (S2) c->cur_line, c->cur_unroll,
+                        LV_VC_UNKNOWN, (const char *) msg, NULL, 0);
+            }
             return;
         }
 
@@ -2723,6 +2916,125 @@ static void sv_bounds_check (struct sv_ctx *c, struct sv_part *p,
          * modelled memory. */
         c->bc_ok = (sneg == LV_VC_PASS && srange == LV_VC_PASS) ? 1 : 0;
     }
+}
+
+/* Operator precedence of the brace math syntax, matching
+ * comp/parse-rpolish.c:precedence(). */
+static S2 sv_infix_prec (const char *op)
+{
+    if (strcmp (op, "+") == 0 || strcmp (op, "-") == 0) return (2);
+    if (strcmp (op, "*") == 0 || strcmp (op, "/") == 0 ||
+        strcmp (op, "%") == 0) return (3);
+    if (strcmp (op, "<|") == 0 || strcmp (op, ">|") == 0 ||
+        strcmp (op, "$") == 0 || strcmp (op, "@") == 0) return (4);
+    if (strcmp (op, "<") == 0 || strcmp (op, "<=") == 0 ||
+        strcmp (op, ">") == 0 || strcmp (op, ">=") == 0 ||
+        strcmp (op, "L") == 0 || strcmp (op, "G") == 0) return (5);
+    if (strcmp (op, "==") == 0 || strcmp (op, "!=") == 0 ||
+        strcmp (op, "E") == 0 || strcmp (op, "N") == 0) return (6);
+    if (strcmp (op, "&") == 0) return (7);
+    if (strcmp (op, "^") == 0) return (8);
+    if (strcmp (op, "|") == 0) return (9);
+    if (strcmp (op, "&&") == 0 || strcmp (op, "A") == 0) return (10);
+    if (strcmp (op, "||") == 0 || strcmp (op, "O") == 0) return (11);
+    return (0);
+}
+
+static U1 sv_infix_operand (U1 *tok)
+{
+    if (is_number_token (tok) == 1 || is_float_token (tok) == 1 ||
+        is_ident_start (tok[0]) == 1)
+    {
+        return (1);
+    }
+    return (0);
+}
+
+/* Convert an infix brace expression token range to postfix (RPN) and
+ * evaluate it with the normal expression evaluator. */
+static struct sv_val sv_eval_infix (struct sv_ctx *c, struct sv_part *p,
+                                    struct sv_env *e, S2 nt,
+                                    U1 toks[][MAXSTRLEN + 1],
+                                    S2 start, S2 end)
+{
+    U1 out[SV_MAXTOK][MAXSTRLEN + 1];
+    U1 ops[SV_MAXTOK][MAXSTRLEN + 1];
+    S2 nout = 0;
+    S2 nops = 0;
+    S2 i;
+
+    /* Already postfix: two consecutive operands at the start. */
+    if (start + 1 <= end &&
+        sv_infix_operand (toks[start]) == 1 &&
+        sv_infix_operand (toks[start + 1]) == 1)
+    {
+        return (sv_eval (c, p, e, nt, toks, start, end));
+    }
+    for (i = start; i <= end; i++)
+    {
+        U1 *t = toks[i];
+        const char *b;
+
+        if (sv_infix_operand (t) == 1)
+        {
+            if (nout >= SV_MAXTOK) return (sv_val_unknown ());
+            strcpy ((char *) out[nout++], (const char *) t);
+            continue;
+        }
+        if (i + 1 <= end && sv_is (t, "<") == 1 &&
+            sv_is (toks[i + 1], "|") == 1)
+        {
+            strcpy ((char *) t, "<|");
+            i++;
+        }
+        else if (i + 1 <= end && sv_is (t, ">") == 1 &&
+                 sv_is (toks[i + 1], "|") == 1)
+        {
+            strcpy ((char *) t, ">|");
+            i++;
+        }
+        b = sv_op_base (t);
+        if (strcmp (b, "(") == 0)
+        {
+            if (nops >= SV_MAXTOK) return (sv_val_unknown ());
+            strcpy ((char *) ops[nops++], "(");
+            continue;
+        }
+        if (strcmp (b, ")") == 0)
+        {
+            while (nops > 0 && strcmp ((const char *) ops[nops - 1], "(") != 0)
+            {
+                if (nout >= SV_MAXTOK) return (sv_val_unknown ());
+                strcpy ((char *) out[nout++], (const char *) ops[--nops]);
+            }
+            if (nops == 0) return (sv_val_unknown ());
+            nops--;
+            continue;
+        }
+        if (sv_infix_prec (b) == 0)
+        {
+            return (sv_val_unknown ());
+        }
+        while (nops > 0 && strcmp ((const char *) ops[nops - 1], "(") != 0 &&
+               sv_infix_prec ((const char *) ops[nops - 1]) >= sv_infix_prec (b))
+        {
+            if (nout >= SV_MAXTOK) return (sv_val_unknown ());
+            strcpy ((char *) out[nout++], (const char *) ops[--nops]);
+        }
+        if (nops >= SV_MAXTOK) return (sv_val_unknown ());
+        strcpy ((char *) ops[nops++], b);
+    }
+    while (nops > 0)
+    {
+        if (strcmp ((const char *) ops[nops - 1], "(") == 0)
+        {
+            return (sv_val_unknown ());
+        }
+        if (nout >= SV_MAXTOK) return (sv_val_unknown ());
+        strcpy ((char *) out[nout++], (const char *) ops[--nops]);
+    }
+    if (nout == 0) return (sv_val_unknown ());
+    return (sv_eval (c, p, e, nout, out, 0, nout - 1));
 }
 
 static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
@@ -2793,6 +3105,7 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
             if (v.ok == 0)
             {
                 e->v[vi] = sv_fresh_var (c, p, e, vi);
+                if (e->clean != NULL) e->clean[vi] = 0;
                 e->precise = 0;
                 return;
             }
@@ -2800,7 +3113,12 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
             if (e->v[vi] == NULL)
             {
                 e->v[vi] = sv_fresh_var (c, p, e, vi);
+                if (e->clean != NULL) e->clean[vi] = 0;
                 e->precise = 0;
+            }
+            else if (e->clean != NULL)
+            {
+                e->clean[vi] = v.clean;
             }
         }
         else
@@ -2810,7 +3128,92 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         return;
     }
 
-    /* stpop family: the popped values are unconstrained inputs */
+    /* Brace math expression: "{dest = infix expression}" is translated by
+     * the compiler into stack arithmetic, but appears verbatim in the
+     * preprocessed source. Model it directly as an exact assignment so
+     * downstream checks see the computed value. */
+    if (nt >= 5 && sv_is (sv_tokens[0], "{") == 1 &&
+        sv_is (sv_tokens[nt - 1], "}") == 1)
+    {
+        S2 op = -1;
+
+        for (i = 1; i < nt - 1; i++)
+        {
+            if (sv_is (sv_tokens[i], "=") == 1 ||
+                sv_is (sv_tokens[i], ":=") == 1)
+            {
+                op = i;
+            }
+        }
+        if (op >= 2 && op + 1 <= nt - 2 &&
+            is_ident_start (sv_tokens[op - 1][0]) == 1)
+        {
+            struct sv_val v = sv_eval_infix (c, p, e, nt, sv_tokens,
+                                             op + 1, nt - 2);
+            S2 vi = sv_find_var (p, sv_tokens[op - 1]);
+
+            if (vi >= 0 && p->vars[vi].modeled == 1 &&
+                p->vars[vi].is_const == 0 && v.ok == 1)
+            {
+                Z3_ast bv = sv_store_val (c, p, vi, v);
+
+                if (bv != NULL)
+                {
+                    e->v[vi] = bv;
+                    if (e->clean != NULL)
+                    {
+                        e->clean[vi] = v.clean;
+                    }
+                    return;
+                }
+            }
+            if (vi >= 0 && p->vars[vi].modeled == 1 &&
+                p->vars[vi].is_const == 0)
+            {
+                e->v[vi] = sv_fresh_var (c, p, e, vi);
+            }
+            e->precise = 0;
+            return;
+        }
+    }
+
+    /* stpush family: push evaluated operands onto the symbolic stack */
+    for (i = 1; i < nt; i++)
+    {
+        if (sv_is (sv_tokens[i], "stpush") == 1 ||
+            sv_is (sv_tokens[i], "stpushi") == 1 ||
+            sv_is (sv_tokens[i], "stpushd") == 1 ||
+            sv_is (sv_tokens[i], "stpushb") == 1)
+        {
+            S2 k;
+
+            for (k = 1; k < i; k++)
+            {
+                struct sv_val v = sv_eval (c, p, e, nt, sv_tokens, k, k);
+
+                if (v.ok == 1)
+                {
+                    if (sv_stack_push (e, v) == 0)
+                    {
+                        sv_stack_clear (e);
+                        e->precise = 0;
+                    }
+                }
+                else
+                {
+                    if (sv_stack_push (e, sv_val_unknown ()) == 0)
+                    {
+                        sv_stack_clear (e);
+                        e->precise = 0;
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    /* stpop family: pop a modelled stack value when available; an empty
+     * stack (for example after an opaque call) yields a fresh tainted value. */
     for (i = 0; i < nt; i++)
     {
         if (sv_is (sv_tokens[i], "stpop") == 1 ||
@@ -2827,10 +3230,33 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
                 if (is_ident_start (sv_tokens[k][0]) == 1 &&
                     token_is_keyword (sv_tokens[k]) == 0)
                 {
+                    struct sv_val popped = sv_stack_pop (e);
+
                     vi = sv_find_var (p, sv_tokens[k]);
-                    if (vi >= 0 && p->vars[vi].modeled == 1)
+                    if (vi >= 0 && p->vars[vi].modeled == 1 &&
+                        p->vars[vi].is_const == 0)
                     {
-                        e->v[vi] = sv_fresh_var (c, p, e, vi);
+                        if (popped.ok == 1)
+                        {
+                            Z3_ast bv = sv_store_val (c, p, vi, popped);
+
+                            if (bv != NULL)
+                            {
+                                e->v[vi] = bv;
+                                if (e->clean != NULL)
+                                {
+                                    e->clean[vi] = popped.clean;
+                                }
+                            }
+                            else
+                            {
+                                e->v[vi] = sv_fresh_var (c, p, e, vi);
+                            }
+                        }
+                        else
+                        {
+                            e->v[vi] = sv_fresh_var (c, p, e, vi);
+                        }
                     }
                 }
             }
@@ -2838,7 +3264,7 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
         }
     }
 
-    /* integer intrinsics: unknown effects (exit terminates the path) */
+    /* integer intrinsics: per-opcode effects (exit terminates the path) */
     for (i = 0; i < nt; i++)
     {
         if (sv_is (sv_tokens[i], "intr0") == 1 ||
@@ -2860,6 +3286,37 @@ static void sv_apply_stmt (struct sv_ctx *c, struct sv_part *p,
                 sv_intr0_no_write (op) == 1)
             {
                 return;
+            }
+            /* intr1 ops carry the vcpu scheduling, mutex and data-window
+             * intrinsics; most of them write at most one operand, so the
+             * environment stays precise around scheduling code */
+            if (sv_is (sv_tokens[i], "intr1") == 1)
+            {
+                U1 kind = sv_intr1_kind (op);
+
+                if (kind == SV_I1_NOWRITE)
+                {
+                    return;
+                }
+                if (kind == SV_I1_ESCAPE)
+                {
+                    e->esc = SV_ESC_RETURN;
+                    return;
+                }
+                if (kind == SV_I1_TARGET)
+                {
+                    S2 ti = sv_intr1_target_idx (op);
+
+                    if (ti < nt && is_ident_start (sv_tokens[ti][0]) == 1)
+                    {
+                        sv_env_havoc_target (c, p, e, sv_tokens[ti]);
+                    }
+                    else
+                    {
+                        sv_env_havoc_all (c, p, e, 1);
+                    }
+                    return;
+                }
             }
             sv_env_havoc_all (c, p, e, 1);
             return;
@@ -3074,6 +3531,12 @@ static void sv_apply_nondet (struct sv_ctx *c, struct sv_part *p,
         return;
     }
     e->v[vi] = sv_fresh_var (c, p, e, vi);
+    /* A nondet input is an exact unconstrained value of the declared type,
+     * so checks depending on it are sound (assumptions constrain it). */
+    if (e->clean != NULL)
+    {
+        e->clean[vi] = 1;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4508,7 +4971,7 @@ static Z3_ast sv_tail_cmp_ast (struct sv_ctx *c, U1 *op, U1 flip,
     return (Z3_mk_bvsle (c->z3, lhs, rhs));
 }
 
-static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
+static U1 sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
                                 struct sv_node *n, struct sv_env *tail_base)
 {
     U1 op1[MAXSTRLEN + 1];
@@ -4555,11 +5018,11 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     sv_tail_walk (p, n->body, -1, &sc);
     if (sc.bail == 1 || sc.n == 0)
     {
-        return;
+        return (0);
     }
     if (sv_tail_get_cond (p, n, &sc, op1, op2, opstr) == 0)
     {
-        return;
+        return (0);
     }
 
     /* The condition variable (flag of the indirect forms) must not be read
@@ -4582,7 +5045,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         }
         if (m2 < 0)
         {
-            return;
+            return (0);
         }
         if (strcmp (marker, "jmpi") == 0)
         {
@@ -4605,7 +5068,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
                 {
                     if (sc.rec[i].ids[j] == cvar_vi)
                     {
-                        return;
+                        return (0);
                     }
                 }
             }
@@ -4653,12 +5116,12 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     }
     else
     {
-        return;   /* neither operand self-assigns, or both do */
+        return (0); /* neither operand self-assigns, or both do */
     }
     if (p->vars[counter_vi].modeled == 0 ||
         p->vars[counter_vi].is_array == 1)
     {
-        return;
+        return (0);
     }
     strncpy ((char *) counter, (const char *) p->vars[counter_vi].name,
              MAXSTRLEN);
@@ -4684,14 +5147,14 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     {
         if (bound_vi < 0 || bound_vi == counter_vi)
         {
-            return;
+            return (0);
         }
         for (i = 0; i < sc.n; i++)
         {
             if (sc.rec[i].is_assign == 1 &&
                 sc.rec[i].dest_vi == bound_vi)
             {
-                return;   /* bound written inside the body */
+                return (0); /* bound written inside the body */
             }
         }
     }
@@ -4710,17 +5173,17 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     }
     if (nwrite != 1)
     {
-        return;
+        return (0);
     }
     if (sv_tail_step (c, p, tail_base, sc.rec[ci].line, counter,
                       &step) == 0)
     {
-        return;
+        return (0);
     }
     e_ast = tail_base->v[counter_vi];
     if (e_ast == NULL)
     {
-        return;
+        return (0);
     }
 
     /* W = every variable the body assigns (known destinations only). */
@@ -4741,7 +5204,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         {
             if (nvars_w >= SV_TAIL_MAX_VARS)
             {
-                return;
+                return (0);
             }
             wvi[nvars_w++] = sc.rec[i].dest_vi;
         }
@@ -4831,15 +5294,15 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
             }
             if (dflag[found] == 0)
             {
-                return;             /* impure or multi-written offset input */
+                return (0); /* impure or multi-written offset input */
             }
             if (sc.rec[drec[found]].direct == 0)
             {
-                return;
+                return (0);
             }
             if (sc.rec[drec[found]].pos >= sc.rec[i].pos)
             {
-                return;
+                return (0);
             }
         }
     }
@@ -4852,27 +5315,28 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
         bnd_val = strtoll ((const char *) bound, &endptr, 10);
         if (endptr == NULL || *endptr != '\0')
         {
-            return;
+            return (0);
         }
     }
     else
     {
         int64_t v64;
         U1 ok64;
+        U1 cln = 0;
 
-        bnd_ast = sv_lookup (c, p, tail_base, bound, &pr);
+        bnd_ast = sv_lookup (c, p, tail_base, bound, &pr, &cln);
         if (pr == 0 || bnd_ast == NULL)
         {
-            return;
+            return (0);
         }
         if (Z3_get_ast_kind (c->z3, bnd_ast) != Z3_NUMERAL_AST)
         {
-            return;
+            return (0);
         }
         ok64 = (U1) Z3_get_numeral_int64 (c->z3, bnd_ast, &v64);
         if (ok64 == 0)
         {
-            return;
+            return (0);
         }
         bnd_val = (S8) v64;
     }
@@ -4895,7 +5359,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     tail = sv_env_clone (c, p, tail_base);
     if (tail == NULL)
     {
-        return;
+        return (0);
     }
     tail->pc = sv_and (c, tail->pc, cons);
     tail->v[counter_vi] = c_sym;
@@ -4911,6 +5375,7 @@ static void sv_loop_tail_check (struct sv_ctx *c, struct sv_part *p,
     c->cur_line = saved_line;
     c->cur_text = saved_text;
     c->cur_file_index = saved_file;
+    return (1);
 }
 
 static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
@@ -4984,7 +5449,10 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                     U1 t = sv_branch_possible (c, be, cond, 1);
                     U1 f = sv_branch_possible (c, be, cond, 0);
 
-                    sv_unwind_check (c, p, n, be, cond);
+                    if (tail_base == NULL || t == 0)
+                    {
+                        sv_unwind_check (c, p, n, be, cond);
+                    }
                     if (iter == 0 && t == 0 && f == 1 && be->precise == 1)
                     {
                         sv_report (c, LV_VC_DEAD_LOOP, LV_REASON_SOLVER,
@@ -5058,7 +5526,10 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
                     U1 t = sv_branch_possible (c, be, cond, 1);
                     U1 f = sv_branch_possible (c, be, cond, 0);
 
-                    sv_unwind_check (c, p, n, be, cond);
+                    if (tail_base == NULL || t == 0)
+                    {
+                        sv_unwind_check (c, p, n, be, cond);
+                    }
                     if (t == 1)
                     {
                         struct sv_env *tc = sv_env_clone (c, p, be);
@@ -5095,9 +5566,45 @@ static void sv_exec_loop (struct sv_ctx *c, struct sv_part *p,
      * still live on a single path, execute the body once symbolically over
      * the counter's full reachable range. Unrecognised shapes bail out and
      * keep the unwinding UNKNOWN below. */
-    if (tail_base != NULL && c->truncated == 0 && current.n == 1)
     {
-        sv_loop_tail_check (c, p, n, tail_base);
+        S2 tail_handled = 0;
+
+        if (tail_base != NULL && c->truncated == 0 && current.n == 1)
+        {
+            tail_handled = (S2) sv_loop_tail_check (c, p, n, tail_base);
+        }
+        /* If the tail check did not handle a still-live loop that exhausted
+         * the unroll budget, keep the unwinding UNKNOWN (deferred from the
+         * last iteration so a successful tail check can suppress it). */
+        if (tail_base != NULL && tail_handled == 0 && c->truncated == 0 &&
+            current.n > 0)
+        {
+            S2 i;
+
+            for (i = 0; i < current.n; i++)
+            {
+                struct sv_env *be = current.e[i];
+                Z3_ast cond = NULL;
+
+                if (be->esc != SV_ESC_NONE || be->precise == 0)
+                {
+                    continue;
+                }
+                if (sv_loop_condition (c, p, n, be, &cond) == 0)
+                {
+                    continue;
+                }
+                if (sv_branch_possible (c, be, cond, 1) == 1)
+                {
+                    S2 saved_unroll2 = c->cur_unroll;
+
+                    c->cur_unroll = c->unroll - 1;
+                    sv_unwind_check (c, p, n, be, cond);
+                    c->cur_unroll = saved_unroll2;
+                    break;
+                }
+            }
+        }
     }
 
     /* After the unroll bound the remaining state is unknown. */
@@ -5541,6 +6048,7 @@ static S2 sv_read_parts (struct sv_ctx *c, const char *fname,
     S2 nparts = 0;
     S2 cap = 0;
     S2 cur = -1;
+    S2 globals_idx = -1;
     U1 inside_include = 0;
     U1 cur_file_index = 0;
     U1 file_stack[SV_FILE_MAX];
@@ -5554,6 +6062,20 @@ static S2 sv_read_parts (struct sv_ctx *c, const char *fname,
     {
         return (0);
     }
+    /* Top-level declarations (outside any function) define global data and
+     * constants shared by all functions. Keep them in a dedicated part so
+     * their metadata can be propagated into every analysed part. */
+    parts = (struct sv_part *) calloc (1, sizeof (struct sv_part));
+    if (parts == NULL)
+    {
+        fclose (f);
+        c->truncated = 1;
+        return (0);
+    }
+    strcpy ((char *) parts[0].name, "__globals");
+    nparts = 1;
+    cap = 1;
+    globals_idx = 0;
 
     while (1)
     {
@@ -5564,6 +6086,9 @@ static S2 sv_read_parts (struct sv_ctx *c, const char *fname,
         {
             break;
         }
+        /* line_no counts main-region lines the same way print_lint_location
+         * numbers them in linter-main.c (include contents are counted per
+         * include file via include_line_no instead). */
         if (inside_include == 0)
         {
             line_no++;
@@ -5643,15 +6168,169 @@ static S2 sv_read_parts (struct sv_ctx *c, const char *fname,
         }
         if (cur >= 0)
         {
-            U1 part_line = inside_include == 1 ? include_line_no : line_no;
+            S8 part_line = inside_include == 1 ? include_line_no : line_no;
             U1 part_file = inside_include == 1 ? cur_file_index : 0;
 
             sv_part_add_line (c, &parts[cur], buf, part_line, part_file);
+        }
+        else if (globals_idx >= 0 &&
+                 strncmp ((const char *) buf, "(set ", 5) == 0)
+        {
+            S8 part_line = inside_include == 1 ? include_line_no : line_no;
+            U1 part_file = inside_include == 1 ? cur_file_index : 0;
+
+            sv_part_add_line (c, &parts[globals_idx], buf, part_line, part_file);
         }
     }
     fclose (f);
     *parts_out = parts;
     return (nparts);
+}
+
+static void sv_scan_decls (struct sv_part *p);
+
+#define SV_MAX_GLOBALS 256
+
+struct sv_global_const
+{
+    U1 name[MAXSTRLEN + 1];
+    Z3_ast ast;
+    U1 is_fp;
+    U1 clean;
+};
+
+static struct sv_global_const sv_globals[SV_MAX_GLOBALS];
+static S2 sv_nglobals = 0;
+
+/* L1VM global data declared outside functions (and in main) is shared by
+ * every function. Propagate array dimensions so bounds checks can reach
+ * accesses in functions that do not repeat the declaration, and record the
+ * exact values of global constants declared in included headers. */
+static void sv_propagate_globals (struct sv_ctx *c, struct sv_part *parts,
+                                  S2 nparts)
+{
+    S2 i;
+    S2 j;
+    S2 g;
+    S2 k;
+    struct sv_part *glob = NULL;
+
+    for (i = 0; i < nparts; i++)
+    {
+        struct sv_part *p = &parts[i];
+
+        sv_scan_decls (p);
+        if (strcmp ((const char *) p->name, "__globals") == 0)
+        {
+            glob = p;
+        }
+    }
+    if (glob == NULL)
+    {
+        return;
+    }
+
+    /* Evaluate top-level constant initializers once into a global env. */
+    if (glob->count > 0)
+    {
+        struct sv_env *ge = sv_env_new (c, glob);
+
+        if (ge != NULL)
+        {
+            for (k = 0; k < glob->count; k++)
+            {
+                S2 nt;
+
+                if (sv_line_is_comment (glob->lines[k]) == 1)
+                {
+                    continue;
+                }
+                nt = tokenize_line (glob->lines[k], sv_tokens, SV_MAXTOK);
+                if (nt < 4 || sv_is (sv_tokens[1], "set") == 0)
+                {
+                    continue;
+                }
+                {
+                    U1 type[MAXSTRLEN + 1];
+                    S2 size_idx = sv_decl_header (nt, sv_tokens, type);
+                    S2 name_idx = size_idx + 1;
+                    S2 vi;
+
+                    if (size_idx < 0 || name_idx >= nt) continue;
+                    sv_apply_stmt (c, glob, ge, k);
+                    vi = sv_find_var (glob, sv_tokens[name_idx]);
+
+                    if (vi < 0 || glob->vars[vi].is_const == 0 ||
+                        glob->vars[vi].is_array == 1 ||
+                        ge->v[vi] == NULL || ge->clean[vi] != 1)
+                    {
+                        continue;
+                    }
+                    for (g = 0; g < sv_nglobals; g++)
+                    {
+                        if (strcmp ((const char *) sv_globals[g].name,
+                                    (const char *) glob->vars[vi].name) == 0)
+                        {
+                            break;
+                        }
+                    }
+                    if (g >= sv_nglobals && sv_nglobals < SV_MAX_GLOBALS)
+                    {
+                        struct sv_global_const *gc = &sv_globals[sv_nglobals++];
+
+                        strncpy ((char *) gc->name,
+                                 (const char *) glob->vars[vi].name, MAXSTRLEN);
+                        gc->name[MAXSTRLEN] = 0;
+                        gc->ast = ge->v[vi];
+                        gc->is_fp = (U1) (glob->vars[vi].type == DOUBLEFLOAT);
+                        gc->clean = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Propagate array declarations from __globals and main. */
+    for (i = 0; i < nparts; i++)
+    {
+        struct sv_part *src = &parts[i];
+
+        if (strcmp ((const char *) src->name, "__globals") != 0 &&
+            strcmp ((const char *) src->name, "main") != 0)
+        {
+            continue;
+        }
+        for (j = 0; j < src->nvars; j++)
+        {
+            struct sv_var *gv = &src->vars[j];
+
+            if (gv->is_array == 0)
+            {
+                continue;
+            }
+            for (g = 0; g < nparts; g++)
+            {
+                struct sv_part *tp = &parts[g];
+                S2 vi;
+
+                if (strcmp ((const char *) tp->name, "__globals") == 0 ||
+                    sv_find_var (tp, gv->name) >= 0 ||
+                    tp->nvars >= SV_MAX_VARS)
+                {
+                    continue;
+                }
+                vi = sv_add_var (tp, gv->name, gv->type, gv->is_const);
+                if (vi < 0)
+                {
+                    continue;
+                }
+                tp->vars[vi].is_array = 1;
+                tp->vars[vi].arr_count = gv->arr_count;
+                tp->vars[vi].elem_size = gv->elem_size;
+                tp->vars[vi].modeled = 0;
+            }
+        }
+    }
 }
 
 static void sv_scan_decls (struct sv_part *p)
@@ -5876,6 +6555,34 @@ struct sv_shared_access
 
 static U1 sv_race_in_thread_ctx[SV_RACE_PARTS];
 
+/* The preprocessor expands the thread intrinsics to raw intr1 opcodes:
+ * "vcpu_RUN (label, v)" -> "(19 label v 0 intr1)", "globallock (x)" ->
+ * "(6 x 0 0 intr1)", "globalunlock (x)" -> "(7 x 0 0 intr1)" and
+ * "vcpu_JOIN (x)" -> "(22 x 0 0 intr1)". sv_intr1_op returns the opcode
+ * of an expanded intr1 line and -1 for everything else, so the structural
+ * thread analysis also sees programs whose source used the macro forms. */
+static S2 sv_intr1_op (S2 nt, U1 toks[][MAXSTRLEN + 1])
+{
+    S2 i;
+
+    if (nt < 3 || is_number_token (toks[1]) != 1)
+    {
+        return (-1);
+    }
+    for (i = 2; i < nt; i++)
+    {
+        if (sv_is (toks[i], "intr1") == 1)
+        {
+            return (atoi ((const char *) toks[1]));
+        }
+        if (sv_is (toks[i], "intr0") == 1)
+        {
+            return (-1);
+        }
+    }
+    return (-1);
+}
+
 /* Spawn forms: "(label :thread !)", "(label, vcpu :vcpu_RUN !)" and the
  * old syntax "thread (label)". */
 static U1 sv_spawn_label (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *label)
@@ -5902,6 +6609,14 @@ static U1 sv_spawn_label (S2 nt, U1 toks[][MAXSTRLEN + 1], U1 *label)
     }
     if (nt >= 3 && sv_is (toks[0], "thread") == 1 &&
         sv_is (toks[1], "(") == 1 && is_ident_start (toks[2][0]) == 1)
+    {
+        strcpy ((char *) label, (const char *) toks[2]);
+        return (1);
+    }
+    /* the expanded "vcpu_RUN (label, v)": the first operand is the label
+     * variable whose loadl mapping names the thread entry */
+    if (sv_intr1_op (nt, toks) == 19 && nt > 2 &&
+        is_ident_start (toks[2][0]) == 1)
     {
         strcpy ((char *) label, (const char *) toks[2]);
         return (1);
@@ -5947,6 +6662,11 @@ static U1 sv_is_join_call (S2 nt, U1 toks[][MAXSTRLEN + 1])
     {
         return (1);
     }
+    /* the expanded "vcpu_JOIN (x)": intr1 op 22 */
+    if (sv_intr1_op (nt, toks) == 22)
+    {
+        return (1);
+    }
     return (0);
 }
 
@@ -5954,6 +6674,7 @@ static U1 sv_is_join_call (S2 nt, U1 toks[][MAXSTRLEN + 1])
 static S2 sv_lock_event (S2 nt, U1 toks[][MAXSTRLEN + 1])
 {
     S2 i;
+    S2 op;
 
     for (i = 0; i < nt; i++)
     {
@@ -5965,6 +6686,17 @@ static S2 sv_lock_event (S2 nt, U1 toks[][MAXSTRLEN + 1])
         {
             return (-1);
         }
+    }
+    /* the expanded forms: intr1 op 6 takes the global mutex, op 7
+     * releases it; both carry the mutex index in their first operand */
+    op = sv_intr1_op (nt, toks);
+    if (op == 6)
+    {
+        return (1);
+    }
+    if (op == 7)
+    {
+        return (-1);
     }
     return (0);
 }
@@ -6863,9 +7595,11 @@ void linter_solver_file (const char *fname)
     struct sv_part *parts = NULL;
     S2 nparts;
     S2 i;
+    S2 g;
 
     printf ("Z3 bounded model check.\n");
 
+    sv_nglobals = 0;
     memset (&c, 0, sizeof (c));
     snprintf ((char *) c.fname, MAXSTRLEN + 1, "%s", fname);
     c.fname[MAXSTRLEN] = 0;
@@ -6910,6 +7644,7 @@ void linter_solver_file (const char *fname)
     }
 
     nparts = sv_read_parts (&c, fname, &parts);
+    sv_propagate_globals (&c, parts, nparts);
 
     /* structural thread analysis: shared-state and data-race hazards */
     sv_race_check (&c, parts, nparts);
@@ -6923,9 +7658,12 @@ void linter_solver_file (const char *fname)
         S2 pos = 0;
         S2 k;
 
+        if (strcmp ((const char *) p->name, "__globals") == 0)
+        {
+            continue;
+        }
         snprintf ((char *) c.cur_func, MAXSTRLEN + 1, "%s", p->name);
         c.cur_func[MAXSTRLEN] = 0;
-        sv_scan_decls (p);
         sv_scan_regions (p);
         sv_unsafe_audit (&c, p);
         p->body = sv_parse_block (&c, p, &pos, 0);
@@ -6938,6 +7676,18 @@ void linter_solver_file (const char *fname)
         if (e == NULL)
         {
             break;
+        }
+        for (g = 0; g < sv_nglobals; g++)
+        {
+            S2 vi = sv_find_var (p, sv_globals[g].name);
+
+            if (vi >= 0 && p->vars[vi].is_const == 1 &&
+                p->vars[vi].is_array == 0 &&
+                ((p->vars[vi].type == DOUBLEFLOAT) == sv_globals[g].is_fp))
+            {
+                e->v[vi] = sv_globals[g].ast;
+                if (e->clean != NULL) e->clean[vi] = sv_globals[g].clean;
+            }
         }
         for (k = 0; k < p->nvars; k++)
         {

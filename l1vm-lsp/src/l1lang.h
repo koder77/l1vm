@@ -126,7 +126,10 @@ enum {
     TF_DECL_VAR = 1,   /* name token of a set declaration */
     TF_DECL_FUNC = 2,  /* name token of a (name func) or (name object) */
     TF_DECL_LABEL = 4, /* label definition token */
-    TF_BUILTIN = 8     /* matches a builtin library function */
+    TF_BUILTIN = 8,    /* matches a builtin library function */
+    TF_IN_ASM = 16,    /* token inside an (ASM) .. (ASM_END) block */
+    TF_PREPROC = 32,   /* token on a preprocessor directive line */
+    TF_NONVAR_LINE = 64 /* token on a (set ...) / (name func) header line */
 };
 
 typedef struct {
