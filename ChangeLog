@@ -1,3 +1,8 @@
+L1VM (4.0.1)
+	VM: bytecoder loader bugfixes by sysdef.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Sun 27 December 2026 01:25 +010
+
 L1VM (4.0.0)
 	NEW directory "l1vm-lisp" with a CLISP lisp 2 L1VM Brackets compiler.
 	So now parts of programs can be written in a subset of Lisp.
