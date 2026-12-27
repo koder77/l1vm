@@ -3647,7 +3647,7 @@ int l1vm_run_program (char *program_name, int ac, char *av[])
 									}
 									if (arglen == 13)
 									{
-										if (strcmp (av[i], "-allow-mb-off" == 0)
+										if (strcmp (av[i], "-allow-mb-off") == 0)
 										{
 											allow_mb_off = 1;
 										}
