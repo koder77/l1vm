@@ -1,3 +1,28 @@
+L1VM (4.0.4)
+	Fixes in all modules. The memory bounds init functions in the modules did not copy the whole struct.
+	Here is the fixed function:
+
+	S2 init_memory_bounds (struct data_info *data_info_orig, S8 data_info_ind_orig)
+	{
+	if (data_info_orig == NULL || data_info_ind_orig <= 0)
+       	{
+		data_info_ind = 0;
+		return (-1);
+	}
+
+	if (data_info_ind_orig > MAXDATAINFO)
+	{
+		data_info_ind_orig = MAXDATAINFO;
+	}
+
+	memcpy (data_info, data_info_orig, (size_t) data_info_ind_orig * sizeof (struct data_info));
+	data_info_ind = data_info_ind_orig;
+
+	return (0);
+	}
+
+-- Stefan Pietzonke <info@midnight-coding.de> Mon 28 December 2026 18:37 +010
+
 L1VM (4.0.3)
 	L1VM/L1VMS: new interrupt: "jit_available" it returns 1 if the JIT-compiler is available.
 	And 0 if not. This makes it possible to run code which can select one valid code path at runtime.

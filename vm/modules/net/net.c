@@ -89,10 +89,20 @@ S8 data_info_ind;
 
 S2 init_memory_bounds (struct data_info *data_info_orig, S8 data_info_ind_orig)
 {
-	memcpy (&data_info, &data_info_orig, sizeof (data_info_orig));
+	if (data_info_orig == NULL || data_info_ind_orig <= 0)
+	{
+		data_info_ind = 0;
+		return (-1);
+	}
+
+	if (data_info_ind_orig > MAXDATAINFO)
+	{
+		data_info_ind_orig = MAXDATAINFO;
+	}
+
+	memcpy (data_info, data_info_orig, (size_t) data_info_ind_orig * sizeof (struct data_info));
 	data_info_ind = data_info_ind_orig;
 
-    SSL_library_init();
 	return (0);
 }
 

@@ -38,15 +38,27 @@ size_t strlen_safe (const char * str, S8 maxlen);
 struct data_info data_info[MAXDATAINFO];
 S8 data_info_ind;
 
+
 S2 init_memory_bounds (struct data_info *data_info_orig, S8 data_info_ind_orig)
 {
-	memcpy (&data_info, &data_info_orig, sizeof (data_info_orig));
+	if (data_info_orig == NULL || data_info_ind_orig <= 0)
+	{
+		data_info_ind = 0;
+		return (-1);
+	}
+
+	if (data_info_ind_orig > MAXDATAINFO)
+	{
+		data_info_ind_orig = MAXDATAINFO;
+	}
+
+	memcpy (data_info, data_info_orig, (size_t) data_info_ind_orig * sizeof (struct data_info));
 	data_info_ind = data_info_ind_orig;
 
     if (sodium_init () < 0)
     {
         printf ("Init sodium library error!\n");
-        return (1);
+        return (-1);
     }
 
 	return (0);
