@@ -17,6 +17,11 @@
  * along with L1vm.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+/* BUG-REPORT B2: this undef makes l1vm's own OS detection in global.h
+ * report OpenBSD even if __linux__ is defined (e.g. via CFLAGS); it runs
+ * before any include, so it cannot affect system headers in this file.
+ * Kept because the OpenBSD path cannot be tested here - removing it
+ * risks regressing that build for no verified gain. */
 #if __OpenBSD__
 #undef __linux__
 #endif
@@ -55,6 +60,8 @@ extern SDL_Surface *copy_surface;			/* backup surface for example menues pixel o
 extern SDL_Renderer *copy_renderer;
 extern SDL_Surface *temp_surface;			/* new surface for menu */
 extern SDL_Renderer *temp_renderer;
+extern SDL_Surface *copy_area_surface;		/* BUG-REPORT S9: user GUI area copy backup (gui.c) */
+extern SDL_Renderer *copy_area_renderer;
 
 // sandbox file access
 U1 get_sandbox_filename (U1 *filename, U1 *sandbox_filename, S2 max_name_len);
@@ -167,29 +174,38 @@ U1 *sdl_open_screen (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		return (sp);
 	}
 
-	// Check for joystick
-	//if (SDL_NumJoysticks() > 0) {
+	/* BUG-REPORT S11: removed dead code - the commented-out SDL_NumJoysticks
+	 * check and the SDL2 Mix-era audio spec variables (audio_rate,
+	 * audio_format, audio_channels, audio_buffers) were never used;
+	 * MIX_Init() takes no spec. */
 
 	#if ! WINDOWS_10_WSL
 	#if WITH_SOUND
 	// init audio
-	int audio_rate = 44100; Uint16 audio_format = SDL_AUDIO_S16;
-	int audio_channels = 2; int audio_buffers = 4096;
 
-	if (! Mix_OpenAudio (0, NULL))
+	/* BUG-REPORT S7: Mix_OpenAudio()/Mix_GetError() are SDL2 Mix API and
+	 * do not exist in SDL3_mixer - use MIX_Init(); errors are reported
+	 * via SDL_GetError() (SDL3_mixer has no MIX_GetError) */
+	if (! MIX_Init ())
 	{
-		printf ("sdl_open_screen: ERROR: unable to initialize audio: %s\n", Mix_GetError());
+		printf ("sdl_open_screen: ERROR: unable to initialize audio: %s\n", SDL_GetError ());
+
+		/* BUG-REPORT S8: push the failure code like every other error
+		 * path in this function - this one returned an unbalanced
+		 * stack pointer */
+		sp = stpushi (1, sp, sp_bottom);
+		if (sp == NULL)
+		{
+			printf ("sdl_open_screen: ERROR: stack corrupt!\n");
+		}
 		return (sp);
 	}
 	#endif
 	#endif
 
 
-	/* key input settings */
-	/*
-	SDL_EnableUNICODE (SDL_ENABLE);
-	SDL_EnableKeyRepeat (500, 125);
-	*/
+	/* BUG-REPORT S11: removed the commented-out SDL_EnableUNICODE/
+	 * SDL_EnableKeyRepeat block - SDL2-only APIs, removed in SDL3 */
 	if (! TTF_Init())
 	{
 		printf ("ERROR TTF_Init!!!\n");
@@ -347,22 +363,28 @@ U1 *sdl_open_screen_full (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	// Check for joystick
 
 	#if ! WINDOWS_10_WSL
-	// init audio
-	int audio_rate = 44100; Uint16 audio_format = SDL_AUDIO_S16;
-	int audio_channels = 2; int audio_buffers = 4096;
+	// init audio - BUG-REPORT S11: removed the unused SDL2 Mix-era
+	// spec variables (audio_rate/audio_format/audio_channels/
+	// audio_buffers); MIX_Init() takes no spec
 
 	if (! MIX_Init ())
 	{
 		printf ("sdl_open_screen: ERROR: unable to initialize audio!\n");
+
+		/* BUG-REPORT S8: push the failure code like every other error
+		 * path in this function - this one returned an unbalanced
+		 * stack pointer */
+		sp = stpushi (1, sp, sp_bottom);
+		if (sp == NULL)
+		{
+			printf ("sdl_open_screen: ERROR: stack corrupt!\n");
+		}
 		return (sp);
 	}
 	#endif
 
-	/* key input settings */
-	/*
-	SDL_EnableUNICODE (SDL_ENABLE);
-	SDL_EnableKeyRepeat (500, 125);
-	*/
+	/* BUG-REPORT S11: removed the commented-out SDL_EnableUNICODE/
+	 * SDL_EnableKeyRepeat block - SDL2-only APIs, removed in SDL3 */
 	if (! TTF_Init ())
 	{
 		printf ("ERROR TTF_Init!!!\n");
@@ -464,13 +486,16 @@ U1 *sdl_toggle_mouse_pointer (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		return (NULL);
 	}
 
+	/* BUG-REPORT S2: the logic was inverted - enable == 0 means
+	 * "disable the pointer" but SHOWED the cursor, and any non-zero
+	 * value HID it */
 	if (enable == 0)
 	{
-		SDL_ShowCursor ();
+		SDL_HideCursor ();
 	}
 	else
 	{
-		SDL_HideCursor ();
+		SDL_ShowCursor ();
 	}
 	return (sp);
 }
@@ -478,6 +503,15 @@ U1 *sdl_toggle_mouse_pointer (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 void sdl_do_delay (S8 delay)
 {
 	const Uint32 startMs = SDL_GetTicks();
+
+	/* BUG-REPORT S12: a negative delay was silently ignored (the loop
+	 * condition was false from the start) - clamp it explicitly. The
+	 * loop keeps pumping events and re-rendering while waiting so the
+	 * window stays responsive during the delay. */
+	if (delay < 0)
+	{
+		delay = 0;
+	}
 
 	while (SDL_GetTicks () - startMs < delay)
     {
@@ -505,22 +539,46 @@ U1 *sdl_delay (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 U1 *sdl_quit (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
+	/* BUG-REPORT S9: NULL-check every global before destroying it and
+	 * NULL the pointers afterwards - a second sdl_quit call (or any
+	 * post-quit SDL use) used to dereference freed objects (UAF) */
+
 	// free renderer
-	SDL_DestroyRenderer (renderer);
+	if (renderer) SDL_DestroyRenderer (renderer);
+	renderer = NULL;
 
 	// gui
 	if (copy_renderer) SDL_DestroyRenderer (copy_renderer);
+	copy_renderer = NULL;
 	if (temp_renderer) SDL_DestroyRenderer (temp_renderer);
+	temp_renderer = NULL;
 
 	if (copy_surface) SDL_DestroySurface (copy_surface);
+	copy_surface = NULL;
 	if (temp_surface) SDL_DestroySurface (temp_surface);
+	temp_surface = NULL;
 
-	// main surface
-	if (surf) SDL_DestroySurface (surf);
+	/* BUG-REPORT S9: 'surf' is the window surface obtained via
+	 * SDL_GetWindowSurface() - it is owned by the window and must NOT
+	 * be destroyed (SDL3 documentation); SDL_DestroyWindow() releases
+	 * it. Destroying it here was a double-free/UB risk. */
+	surf = NULL;
+
+	// user GUI area copy backup (gui.c)
+	if (copy_area_renderer) SDL_DestroyRenderer (copy_area_renderer);
+	copy_area_renderer = NULL;
+	if (copy_area_surface) SDL_DestroySurface (copy_area_surface);
+	copy_area_surface = NULL;
+
+	// joystick
+	if (joystick) SDL_CloseJoystick (joystick);
+	joystick = NULL;
 
 	// destroy window
-	SDL_DestroyWindow (window);
-	TTF_CloseFont (font);
+	if (window) SDL_DestroyWindow (window);
+	window = NULL;
+	if (font) TTF_CloseFont (font);
+	font = NULL;
 	TTF_Quit ();
 	SDL_Quit ();
 
@@ -571,7 +629,38 @@ U1 *sdl_font_ttf (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		return (NULL);
 	}
 
-	// printf ("sdl_font_ttf: open: '%s'\n", &data[nameaddr]);
+	/* BUG-REPORT S10: nameaddr is program-controlled and the string was
+	 * read with no bounds check at all - TTF_OpenFont() / get_sandbox_
+	 * filename() could run past the end of the data buffer when the
+	 * name is not NUL-terminated. Bound the read: scan for the
+	 * terminator (max 256 bytes, the sandbox copy limit).
+	 *
+	 * NOTE: memory_bounds() must NOT be used here - the data_info table
+	 * only covers declared VM variables; font names are string literals
+	 * that are not registered, and STRING_CONST entries reject any
+	 * non-zero access by design - it rejects every legitimate font name
+	 * (verified at runtime with pov-edit-5). */
+	#if BOUNDSCHECK
+	{
+		S8 i;
+		U1 terminated = 0;
+
+		for (i = 0; i <= 255; i++)
+		{
+			if (data[nameaddr + i] == 0)
+			{
+				terminated = 1;
+				break;
+			}
+		}
+
+		if (! terminated)
+		{
+			printf ("sdl_font_ttf: ERROR font name not NUL-terminated within 256 bytes!\n");
+			return (NULL);
+		}
+	}
+	#endif
 
 	if (font)
 	{
@@ -669,6 +758,8 @@ U1 *sdl_text_ttf (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	color.r = r;
 	color.g = g;
 	color.b = b;
+	color.a = 255;	/* BUG-REPORT S3: was uninitialized - TTF_RenderText_Blended
+			 * got a garbage alpha byte */
 
 	textsurf = TTF_RenderText_Blended (font, (const char *) &data[textaddr], 0, color);
 	if (textsurf == NULL)
@@ -680,6 +771,16 @@ U1 *sdl_text_ttf (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	// Convert surface to texture for rendering
 	texture = SDL_CreateTextureFromSurface (renderer, textsurf);
 
+	/* BUG-REPORT S3: check the texture and destroy it after rendering -
+	 * the result of SDL_CreateTextureFromSurface() was never checked
+	 * and never destroyed (leak on every text draw) */
+	if (texture == NULL)
+	{
+		printf ("sdl_text_ttf: can't create texture! %s\n", SDL_GetError ());
+		SDL_DestroySurface (textsurf);
+		return (NULL);
+	}
+
 	dstrect.x = (float) x;
 	dstrect.y = (float) y;
 	dstrect.w = (float) textsurf->w;
@@ -687,6 +788,7 @@ U1 *sdl_text_ttf (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 	SDL_RenderTexture (renderer, texture, NULL, &dstrect);
 
+	SDL_DestroyTexture (texture);
 	SDL_DestroySurface (textsurf);
 
 	SDL_RenderPresent (renderer);
@@ -1748,6 +1850,11 @@ U1 *sdl_get_pixelcolor (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 	if (! SDL_ReadSurfacePixel (surf, x, y, &r, &g, &b, &a))
 	{
+		/* BUG-REPORT S4: the surface was left LOCKED on this error path
+		 * (out-of-bounds coordinates) - every later surface operation
+		 * would fail or block */
+		SDL_UnlockSurface (surf);
+
 		//	-1 = ERROR code!
 		sp = stpushi (-1, sp, sp_bottom);
 		sp = stpushi (-1, sp, sp_bottom);
@@ -1885,7 +1992,9 @@ U1 *sdl_save_picture (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	}
 	ret = SDL_SaveBMP (surf, (const char *) sandbox_filename);
 #else
-	ret = SDL_SaveBMP (surf, (const char *) &data[nameaddr]
+	/* BUG-REPORT S5: the closing ");" was missing - this branch did not
+	 * compile at all (masked while SANDBOX=1) */
+	ret = SDL_SaveBMP (surf, (const char *) &data[nameaddr]);
 #endif
 
 	if (ret < 0)
@@ -1936,7 +2045,9 @@ U1 *sdl_play_sound (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 			 return (NULL);
 		}
 	#else
-		if (! SDL_LoadWAV ((const char *) &data[nameadrr], &spec, &audio_buf, &audio_len))
+		/* BUG-REPORT S6: 'nameadrr' was a typo for 'nameaddr' - this
+		 * branch did not compile at all (masked while SANDBOX=1) */
+		if (! SDL_LoadWAV ((const char *) &data[nameaddr], &spec, &audio_buf, &audio_len))
 		{
 			 printf ("sdl_play_sound: ERROR: Unable to load WAV file!\n");
 			 return (NULL);
@@ -1958,7 +2069,17 @@ U1 *sdl_play_sound (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     }
 
     SDL_ResumeAudioStreamDevice(stream);
-    SDL_PutAudioStreamData(stream, audio_buf, audio_len);
+
+    /* BUG-REPORT S6: the return value was unchecked - on failure the
+     * stream would be drained/destroyed with nothing queued and the
+     * function would still report success */
+    if (! SDL_PutAudioStreamData (stream, audio_buf, audio_len))
+    {
+        printf ("sdl_play_sound: ERROR: can't queue audio data: %s\n", SDL_GetError ());
+        SDL_DestroyAudioStream (stream);
+        SDL_free (audio_buf);
+        return (NULL);
+    }
 
     while (SDL_GetAudioStreamQueued(stream) > 0)
 	{

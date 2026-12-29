@@ -17,6 +17,14 @@
  * along with L1vm.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+/* BUG-REPORT H1: DEAD HEADER - no translation unit includes this file
+ * (gui.c/sdl.c/string.c/camera.c include gui.h instead). The REAL struct
+ * layouts come from gui.h, and the definitions below have silently
+ * diverged from it (e.g. gadget_progress_bar.value U2 vs S8). Do not
+ * use; consolidate into gui.h or delete if ever revived. Note: the
+ * WITH_SOUND define below has NO effect on the build because this file
+ * is never included. */
+
 /* set this to one if you want to use sound */
 #define WITH_SOUND		1
 
@@ -73,7 +81,9 @@
 
 
 #define MAXSCREEN           8
-#define BLITSCREEN          MAXSCREEN - 1
+/* BUG-REPORT H2: missing parentheses - `BLITSCREEN * 2` expanded to
+ * `MAXSCREEN - 1 * 2` (= 6) instead of (MAXSCREEN - 1) * 2 (= 14) */
+#define BLITSCREEN          (MAXSCREEN - 1)
 #define OPEN                1
 #define CLOSED              0
 
@@ -269,11 +279,11 @@ struct sound
     S2 channel;
     S2 loops;
 
-#if WITH_SOUND
-    Mix_Music *music;
-#else
-	int *music;
-#endif
+    /* BUG-REPORT S7: Mix_Music is SDL2 Mix API and does not exist in
+     * SDL3_mixer (which has no direct music-stream type). The field is
+     * unused - keep a generic pointer so the struct also compiles with
+     * WITH_SOUND=1 */
+    void *music;
 };
 
 /* -------------------------------------------------------- */

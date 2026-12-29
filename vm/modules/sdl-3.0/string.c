@@ -21,6 +21,16 @@
 
 #include "../../../include/global.h"
 
+/*
+ * strlen_safe: count characters until NUL, at most maxlen characters.
+ *
+ * NOTE (BUG-REPORT T1): if the buffer is not NUL-terminated within maxlen
+ * bytes, this function reads out of bounds. Callers MUST therefore pass a
+ * maxlen that reflects the real buffer size - passing
+ * STRINGMOD_MAXSTRLEN (LLONG_MAX-1) effectively disables the guard.
+ * The return value 0 is ambiguous (empty string OR overflow); callers must
+ * not rely on it to distinguish the two cases.
+ */
 size_t strlen_safe (const char *str, S8 maxlen)
 {
 	 S8 ALIGN i = 0;
@@ -50,6 +60,14 @@ size_t strlen_safe (const char *str, S8 maxlen)
 int strright (U1 *dst, U1 *src, int chars)
 {
     int i, src_pos, src_len;
+
+    /* BUG-REPORT T3: negative chars used to pass all checks and silently
+     * leave dst untouched while reporting success */
+    if (chars < 0)
+    {
+        dst[0] = '\0';
+        return (-1);
+    }
 
     src_len = strlen_safe ((const char *) src, STRINGMOD_MAXSTRLEN);
     src_pos = src_len - chars;
@@ -214,11 +232,44 @@ int strinsertchar (U1 *dst, U1 *src, U1 chr, int pos)
     return (1);
 }
 
+/*
+ * NOTE (BUG-REPORT T4): the str* helpers above do NOT take a destination
+ * size. Callers must guarantee that dst has enough room:
+ *   strremoveleft/strremoveright: dst >= strlen(src) + 1
+ *   strinsertchar:                dst >= strlen(src) + 2
+ *   strleft:                      dst >= chars + 1
+ *   strright:                     dst >= chars + 1
+ * They also must not be called with dst == src (in-place aliasing
+ * corrupts the source while it is being read).
+ */
+
 U1 *my_strcpy (U1 *destination, const U1 *source)
 {
 	int i = 0;
 
 	while (source[i] != '\0')
+	{
+		destination[i] = source[i];
+		i++;
+	}
+
+	destination[i] = '\0';
+	return (destination);
+}
+
+/*
+ * my_strncpy (BUG-REPORT T2): bounded copy. At most dst_size-1 characters
+ * are copied and the result is always NUL-terminated (truncated if the
+ * source is too long). dst_size must be > 0.
+ */
+U1 *my_strncpy (U1 *destination, const U1 *source, int dst_size)
+{
+	int i = 0;
+
+	if (dst_size <= 0)
+		return (destination);
+
+	while (source[i] != '\0' && i < dst_size - 1)
 	{
 		destination[i] = source[i];
 		i++;

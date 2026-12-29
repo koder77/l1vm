@@ -92,6 +92,7 @@ U1 *set_gadget_button(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 U1 *set_gadget_progress_bar(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 U1 *set_gadget_checkbox(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 U1 *set_gadget_cycle(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
+U1 *set_gadget_menu(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);	/* BUG-REPORT GH1: was missing */
 U1 *set_gadget_string(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
 U1 *set_gadget_box(U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data);
@@ -368,11 +369,11 @@ struct gadget_menu
      S2 channel;
      S2 loops;
 
- #if WITH_SOUND
-     Mix_Music *music;
- #else
- 	int *music;
- #endif
+    /* BUG-REPORT S7: Mix_Music is SDL2 Mix API and does not exist in
+     * SDL3_mixer (which has no direct music-stream type). The field is
+     * unused - keep a generic pointer so the struct also compiles with
+     * WITH_SOUND=1 */
+    void *music;
  };
 
  struct screen

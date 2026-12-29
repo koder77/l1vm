@@ -1,3 +1,20 @@
+/* BUG-REPORT SC1: this file is DEAD CODE and must not be compiled:
+ *
+ *   1) It defines do_area_copy()/restore_area_copy() and the globals
+ *      copy_area_surface/copy_area_renderer, which gui.c ALSO defines
+ *      -> duplicate symbol link errors if both are compiled.
+ *   2) It uses SDL2-only API (SDL_CreateRGBSurface/SDL_SWSURFACE), which
+ *      does not exist in SDL3.
+ *   3) It references identifiers that are not declared in this file
+ *      (video_bpp, rmask/gmask/bmask/amask, gadget_index, copy_surface,
+ *      do_copy_surface, update_rect, window, surf) - it is an old code
+ *      fragment, not a translation unit.
+ *
+ * The file is not in zerobuild.txt; the working implementations live in
+ * gui.c (see the G10 fix there). Kept for reference only - disabled
+ * non-destructively with #if 0.
+ */
+#if 0
 SDL_Surface *copy_area_surface = NULL;      /* for do_array_copy, the user GUI area copy */
 SDL_Renderer *copy_area_renderer = NULL;
 
@@ -64,3 +81,4 @@ int restore_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
 
     return (TRUE);
 }
+#endif /* BUG-REPORT SC1: end of disabled dead code */

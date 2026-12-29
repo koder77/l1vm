@@ -1,4 +1,4 @@
-/* This file gui.c is part of L1vm.
+/* This file camera.c is part of L1vm.
 *
 * (c) Copyright Stefan Pietzonke (jay-t@gmx.net), 2025
 *
@@ -104,6 +104,22 @@ U1 *sdl_open_camera (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 U1 *sdl_get_camera_frame (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
 	Uint64 timestampNS = 0;
+
+	/* BUG-REPORT C2: explicit guard - without it SDL_AcquireCameraFrame()
+	 * was called with a NULL camera (SDL3 returned NULL, so it only
+	 * "worked" by accident) */
+	if (camera == NULL)
+	{
+		printf ("sdl_get_camera_frame: ERROR: camera not opened!\n");
+
+		sp = stpushi (1, sp, sp_bottom);
+		if (sp == NULL)
+		{
+			printf ("sdl_get_camera_frame: ERROR: stack corrupt!\n");
+		}
+		return (sp);
+	}
+
 	camera_frame = SDL_AcquireCameraFrame (camera, &timestampNS);
 
 	if (camera_frame == NULL)
@@ -126,10 +142,29 @@ U1 *sdl_get_camera_frame (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 		if (camera_texture)
 		{
-			SDL_UpdateTexture (camera_texture, NULL, camera_frame->pixels, camera_frame->pitch);
+			/* BUG-REPORT C2: SDL_UpdateTexture()'s return value was
+			 * ignored - a failed update rendered a stale/garbage frame */
+			if (! SDL_UpdateTexture (camera_texture, NULL, camera_frame->pixels, camera_frame->pitch))
+			{
+				printf ("sdl_get_camera_frame: ERROR: can't update texture: %s\n", SDL_GetError ());
+
+				SDL_ReleaseCameraFrame (camera, camera_frame);
+				camera_frame = NULL;
+
+				sp = stpushi (1, sp, sp_bottom);
+				if (sp == NULL)
+				{
+					printf ("sdl_get_camera_frame: ERROR: stack corrupt!\n");
+				}
+				return (sp);
+			}
 		}
 
 		SDL_ReleaseCameraFrame (camera, camera_frame);
+
+		/* BUG-REPORT C1: the acquired frame is released above, so the
+		 * global must not keep pointing at it */
+		camera_frame = NULL;
 
 		SDL_SetRenderDrawColor (renderer, 0x99, 0x99, 0x99, SDL_ALPHA_OPAQUE);
 		SDL_RenderClear (renderer);
@@ -154,8 +189,24 @@ U1 *sdl_get_camera_frame (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 U1 *sdl_close_camera (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
-	SDL_CloseCamera (camera);
-	SDL_DestroyTexture(camera_texture);
+	/* BUG-REPORT C1: NULL-check and reset the pointers - the dangling
+	 * non-NULL camera/camera_texture pointers made the next frame
+	 * request render with a destroyed texture (use-after-free), and
+	 * camera_open stayed 1 so the camera could never be reopened */
+	if (camera)
+	{
+		SDL_CloseCamera (camera);
+		camera = NULL;
+	}
+
+	if (camera_texture)
+	{
+		SDL_DestroyTexture (camera_texture);
+		camera_texture = NULL;
+	}
+
+	camera_open = 0;
+
 	/* SDL will clean up the window/renderer for us. */
 
 	return (sp);

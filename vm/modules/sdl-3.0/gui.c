@@ -125,7 +125,11 @@ void dealloc_array_U1 (U1 **array, S4 x)
     free (array);
 }
 
-SDL_Surface *SDL_CreateRGBSurface(Uint32 flags, int width, int height, int depth, Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask)
+/* BUG-REPORT G30: renamed from SDL_CreateRGBSurface - the SDL_ prefix is
+ * reserved for SDL and the old name collided with the historical SDL2
+ * symbol while hiding the semantic change (flags is ignored: SDL3
+ * surfaces have no SDL_SWSURFACE/SDL_HWSURFACE concept). */
+SDL_Surface *create_rgb_surface(Uint32 flags, int width, int height, int depth, Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask)
 {
 	return SDL_CreateSurface(width, height, SDL_GetPixelFormatForMasks(depth, Rmask, Gmask, Bmask, Amask));
 }
@@ -173,14 +177,20 @@ U1 *init_gadgets (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
     /* allocate space for gadgets */
 
-    S2 i;
+    S8 i;
 
 	sp = stpopi ((U1 *) &gadgets, sp, sp_top);
 	if (sp == NULL)
 	{
-		printf ("init_gadgets: ERROR stack corrupt!\n");
 		return (NULL);
 	}
+
+    /* BUG-REPORT G16: validate gadget count (was unchecked: negative or
+     * > 32767 values overflowed the old S2 loop counter / malloc size) */
+    if (gadgets <= 0 || gadgets > 65535)
+    {
+        return (NULL);
+    }
 
     if (screen[screennum].gadget)
     {
@@ -190,7 +200,10 @@ U1 *init_gadgets (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     screen[screennum].gadget = (struct gadget *) malloc (gadgets * sizeof (struct gadget));
     if (screen[screennum].gadget == NULL)
     {
+        /* BUG-REPORT G16: was only printed - the init loop below then
+         * dereferenced NULL */
         printf ("error: can't allocate gadget list!\n");
+        return (NULL);
     }
 
     screen[screennum].gadgets = gadgets;
@@ -205,7 +218,6 @@ U1 *init_gadgets (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	screen[screennum].font_ttf.font = font;
 	screen[screennum].gadget_string_string_len = 1024; // max number of chars in string
 
-	printf ("init_gadgets: %lli gadgets allocated!\n", gadgets);
 
 	set_default_colors ();
 
@@ -232,7 +244,6 @@ void free_gadget (S2 screennum, S2 gadget_index)
                 {
                     free (button->text);
                     button->text = NULL;
-                    printf ("free_gadget: %i button->text freed.\n", gadget_index);
                 }
                 break;
 
@@ -243,7 +254,6 @@ void free_gadget (S2 screennum, S2 gadget_index)
                 {
                     free (checkbox->text);
                     checkbox->text = NULL;
-                    printf ("free_gadget: %i checkbox->text freed.\n", gadget_index);
                 }
                 break;
 
@@ -254,7 +264,6 @@ void free_gadget (S2 screennum, S2 gadget_index)
                 {
                     dealloc_array_U1 (cycle->text, cycle->menu_entries);
                     cycle->text = NULL;
-                    printf ("free_gadget: %i cycle->text freed.\n", gadget_index);
                 }
                 break;
 
@@ -265,21 +274,18 @@ void free_gadget (S2 screennum, S2 gadget_index)
                 {
                     free (string->text);
                     string->text = NULL;
-                    printf ("free_gadget: %i string->text freed.\n", gadget_index);
                 }
 
                 if (string->value)
                 {
                     free (string->value);
                     string->value = NULL;
-                    printf ("free_gadget: %i string->value freed.\n", gadget_index);
                 }
 
                 if (string->display)
                 {
                     free (string->display);
                     string->display = NULL;
-                    printf ("free_gadget: %i string->display freed.\n", gadget_index);
                 }
                 break;
 
@@ -290,36 +296,35 @@ void free_gadget (S2 screennum, S2 gadget_index)
 				{
 					free (string_multi->text);
 					string_multi->text = NULL;
-					printf ("free_gadget: %i string_multi->text freed.\n", gadget_index);
 				}
 
 				if (string_multi->value)
 				{
 					free (string_multi->value);
 					string_multi->value = NULL;
-					printf ("free_gadget: %i string:multi->value freed.\n", gadget_index);
 				}
 
 				if (string_multi->display)
 				{
 					free (string_multi->display);
 					string_multi->display = NULL;
-					printf ("free_gadget: %i string_multi->display freed.\n", gadget_index);
 				}
 				break;
 
             case GADGET_MENU:
                 menu = (struct gadget_menu *) screen[screennum].gadget[gadget_index].gptr;
 
+                /* BUG-REPORT G8: used to dereference the UNINITIALIZED
+                 * `cycle` pointer here - must use the menu struct */
                 if (menu->text)
                 {
-                    dealloc_array_U1 (cycle->text, cycle->menu_entries);
-                    cycle->text = NULL;
-                    printf ("free_gadget: %i cycle->text freed.\n", gadget_index);
+                    dealloc_array_U1 (menu->text, menu->menu_entries);
+                    menu->text = NULL;
                 }
                 if (menu->menutext)
                  {
                     free (menu->menutext);
+                    menu->menutext = NULL;
                 }
                 break;
         }
@@ -327,7 +332,6 @@ void free_gadget (S2 screennum, S2 gadget_index)
         free (screen[screennum].gadget[gadget_index].gptr);
         screen[screennum].gadget[gadget_index].gptr = NULL;
         screen[screennum].gadget[gadget_index].type = 0;
-        printf ("free_gadget: %i gadget freed.\n", gadget_index);
    }
 }
 
@@ -343,6 +347,12 @@ void free_gadgets (void)
             {
                 free_gadget (i, j);
             }
+
+            /* BUG-REPORT G17: free and clear the gadget array itself -
+             * it used to leak and leave a dangling non-NULL pointer */
+            free (screen[i].gadget);
+            screen[i].gadget = NULL;
+            screen[i].gadgets = 0;
         }
     }
 }
@@ -392,6 +402,7 @@ U1 draw_text_ttf (SDL_Surface *surface, S2 screennum, U1 *textstr, Sint16 x, Sin
 	color.r = r;
 	color.g = g;
 	color.b = b;
+	color.a = SDL_ALPHA_OPAQUE;	// BUG-REPORT G15: was uninitialized (garbage alpha)
 
 	if (screen[screennum].font_ttf.font == NULL)
 	{
@@ -413,6 +424,12 @@ U1 draw_text_ttf (SDL_Surface *surface, S2 screennum, U1 *textstr, Sint16 x, Sin
 
 	// Convert surface to texture for rendering
 	texture = SDL_CreateTextureFromSurface (renderer, textsurf);
+	if (texture == NULL)
+	{
+		printf ("draw_text_ttf: can't create text texture! %s\n", SDL_GetError ());
+		SDL_DestroySurface (textsurf);
+		return (FALSE);
+	}
 
 	dstrect.x = (float) x;
 	dstrect.y = (float) y;
@@ -420,6 +437,9 @@ U1 draw_text_ttf (SDL_Surface *surface, S2 screennum, U1 *textstr, Sint16 x, Sin
 	dstrect.h = (float) textsurf->h;
 
 	SDL_RenderTexture (renderer, texture, NULL, &dstrect);
+
+	// BUG-REPORT G15: destroy the per-draw texture (was leaked on every call)
+	SDL_DestroyTexture (texture);
 
 	SDL_DestroySurface (textsurf);
 
@@ -803,6 +823,14 @@ int do_copy_surface (SDL_Renderer *dest_renderer, SDL_Surface *src, SDL_Rect *sr
 	Sint16 srcrect_x, srcrect_y, srcrect_w, srcrect_h;
 	Sint16 dstrect_x, dstrect_y;
 
+    /* BUG-REPORT G10: NULL checks - callers may pass a not-yet-created
+	 * backup surface/renderer */
+	if (dest_renderer == NULL || src == NULL || dst == NULL)
+	{
+		printf ("do_copy_surface: error invalid surface or renderer!\n");
+		return (-1);
+	}
+
 	if (srcrect == NULL)
 	{
 		srcrect_x = 0;
@@ -871,17 +899,24 @@ int do_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
     /* SDL interprets each pixel as a 32-bit number, so our masks must depend */
     /* on the endianness (byte order) of the machine */
 
-    // check if surface and renderer are not deallocated before: cleanup!!!
+    /* BUG-REPORT G10: clean up old backup with the proper SDL destroy
+     * functions - free() on SDL objects corrupts the heap */
+    if (copy_area_renderer)
+    {
+        SDL_DestroyRenderer (copy_area_renderer);
+        copy_area_renderer = NULL;
+    }
+
     if (copy_area_surface)
     {
-        free (copy_area_surface);
+        SDL_DestroySurface (copy_area_surface);
         copy_area_surface = NULL;
     }
 
-    if (copy_area_renderer)
+    if (width <= 0 || height <= 0)
     {
-        free (copy_area_renderer);
-        copy_area_renderer = NULL;
+        printf ("do_area_copy: error invalid area %i x %i!\n", width, height);
+        return (1);
     }
 
     /* allocate backup surface, to copy the area that will be covered by the menu */
@@ -898,10 +933,22 @@ int do_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
 	if (SDL_SetSurfaceBlendMode (copy_area_surface, SDL_BLENDMODE_BLEND) != true)
     {
 		printf ("do_area_copy: error can't set copy alpha channel surface!\n");
+		SDL_DestroySurface (copy_area_surface);
+		copy_area_surface = NULL;
 		return (1);
 	}
 
-	copy_area_renderer = SDL_CreateSoftwareRenderer (copy_surface);
+	/* BUG-REPORT G10: create the renderer for copy_area_surface (was
+	 * created for the unrelated `copy_surface`, so the backup pixels
+	 * were never written anywhere) */
+	copy_area_renderer = SDL_CreateSoftwareRenderer (copy_area_surface);
+	if (copy_area_renderer == NULL)
+	{
+		printf ("do_area_copy: error can't create copy renderer! %s\n", SDL_GetError ());
+		SDL_DestroySurface (copy_area_surface);
+		copy_area_surface = NULL;
+		return (1);
+	}
 
     /* make copy of menu area */
 
@@ -913,9 +960,13 @@ int do_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
     copy_rect.x = 0;
     copy_rect.y = 0;
 
-	if (do_copy_surface (copy_area_renderer, surf, &menu_rect, copy_area_surface, &copy_rect) < 0)
+	if (do_copy_surface (copy_area_renderer, surf, &menu_rect, copy_area_surface, &copy_rect) != 0)
 	{
 		printf ("do_area_copy: error can't blit copy surface!\n");
+		SDL_DestroyRenderer (copy_area_renderer);
+		copy_area_renderer = NULL;
+		SDL_DestroySurface (copy_area_surface);
+		copy_area_surface = NULL;
 		return (1);
 	}
 
@@ -925,14 +976,24 @@ int do_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
 
 int restore_area_copy (Sint16 x, Sint16 y, Sint16 width, Sint16 height)
 {
-    SDL_Rect menu_rect, copy_rect;
+    SDL_Rect menu_rect;
+
+    /* BUG-REPORT G10: guard against restore without a prior backup */
+    if (copy_area_surface == NULL)
+    {
+        printf ("restore_area_copy: error no backup area copied!\n");
+        return (1);
+    }
 
     menu_rect.x = x;
     menu_rect.y = y;
     menu_rect.w = width;
     menu_rect.h = height;
 
-	if (do_copy_surface (copy_area_renderer, copy_area_surface, NULL, surf, &menu_rect) < 0)
+	/* BUG-REPORT G10: restore through the renderer bound to `surf` (the
+	 * window surface) - copy_area_renderer is bound to the backup surface
+	 * and would have rendered the pixels into the backup itself */
+	if (do_copy_surface (renderer, copy_area_surface, NULL, surf, &menu_rect) != 0)
 	{
 		printf ("restore_area_copy: error can't blit copy surface!\n");
 		return (1);
@@ -970,6 +1031,15 @@ U1 draw_gadget_cycle (S2 screennum, U2 gadget_index, U1 selected, S4 value)
     #endif
 
     cycle = (struct gadget_cycle *) screen[screennum].gadget[gadget_index].gptr;
+
+    /* BUG-REPORT G6: `value` comes from program-controlled callers
+     * (set_gadget_cycle / change_gadget_cycle) and was used unvalidated
+     * to index cycle->text[] -> OOB read */
+    if (cycle->text == NULL || value < 0 || value >= (S4) cycle->menu_entries)
+    {
+        printf ("draw_gadget_cycle: error value %i out of range!\n", value);
+        return (FALSE);
+    }
 
     switch (selected)
     {
@@ -1026,7 +1096,6 @@ U1 draw_gadget_cycle (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 
 
 				// DEBUG
-				printf ("draw_gadget_cycle: menu_rect.x: %i, menu_rect.y: %i\n", menu_rect.x, menu_rect.y);
 
 				// bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst, const SDL_Rect *dstrect);
 				if (SDL_BlitSurface (surf, NULL, copy_surface, NULL) != true)
@@ -1037,7 +1106,7 @@ U1 draw_gadget_cycle (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 
 				/* allocate menu surface */
 
-				temp_surface = SDL_CreateRGBSurface (0, cycle->menu_x2 - cycle->menu_x + 1, cycle->menu_y2 - cycle->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
+				temp_surface = create_rgb_surface (0, cycle->menu_x2 - cycle->menu_x + 1, cycle->menu_y2 - cycle->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
 				if (temp_surface == NULL)
 				{
 					printf ("draw_gadget_cycle: error can't allocate menu %i surface!\n", gadget_index);
@@ -1070,9 +1139,6 @@ U1 draw_gadget_cycle (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 			SDL_RenderPresent (temp_renderer);
 			SDL_UpdateWindowSurface (window);
 			// Neu
-
-			// DEBUG
-			printf ("draw_gadget_cycle: text_x: %i, text_y: %i\n", text_x, text_y);
 
             for (i = 0; i < cycle->menu_entries; i++)
             {
@@ -1248,7 +1314,7 @@ U1 draw_gadget_menu (S2 screennum, U2 gadget_index, U1 selected, S4 value)
             {
 				/* allocate backup surface, to copy the area that will be covered by the menu */
 
-				copy_surface = SDL_CreateRGBSurface (0, menu->menu_x2 - menu->menu_x + 1, menu->menu_y2 - menu->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
+				copy_surface = create_rgb_surface (0, menu->menu_x2 - menu->menu_x + 1, menu->menu_y2 - menu->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
 				if (copy_surface == NULL)
 				{
 					printf ("draw_gadget_menu: error can't allocate copy %i surface!\n", gadget_index);
@@ -1276,7 +1342,6 @@ U1 draw_gadget_menu (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 
 
 				// DEBUG
-				printf ("draw_gadget_menu: menu_rect.x: %i, menu_rect.y: %i\n", menu_rect.x, menu_rect.y);
 
 				// int copy_surface (SDL_Renderer *dest_renderer, SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst, SDL_Rect *dstrect)
 
@@ -1288,7 +1353,7 @@ U1 draw_gadget_menu (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 
 				/* allocate menu surface */
 
-				temp_surface = SDL_CreateRGBSurface (0, menu->menu_x2 - menu->menu_x + 1, menu->menu_y2 - menu->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
+				temp_surface = create_rgb_surface (0, menu->menu_x2 - menu->menu_x + 1, menu->menu_y2 - menu->menu_y + 1, video_bpp, rmask, gmask, bmask, amask);
 				if (temp_surface == NULL)
 				{
 					printf ("draw_gadget_menu: error can't allocate menu %i surface!\n", gadget_index);
@@ -1315,11 +1380,6 @@ U1 draw_gadget_menu (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 
             text_x = menu->text_x - menu->menu_x;
             text_y = menu->text_y - menu->y;
-
-			// Neu
-
-			// DEBUG
-			printf ("draw_gadget_menu: text_x: %i, text_y: %i\n", text_x, text_y);
 
             for (i = 0; i < menu->menu_entries; i++)
             {
@@ -1384,16 +1444,10 @@ U1 draw_gadget_menu (S2 screennum, U2 gadget_index, U1 selected, S4 value)
 			update_rect (menu->menu_x, menu->menu_y, menu->menu_x2 - menu->menu_x + 1, menu->menu_y2 - menu->menu_y + 1);
 			SDL_UpdateWindowSurface (window);
 
-			/* redraw menu gadget */
-
-			draw_gadget_light (renderer, menu->x, menu->y, menu->x2, menu->y2);
-
-			if (! draw_text_ttf (surf, screennum, menu->text[i] , menu->text_x, menu->text_y, screen[screennum].gadget_color.text_light.r, screen[screennum].gadget_color.text_light.g, screen[screennum].gadget_color.text_light.b))
-			{
-				return (FALSE);
-			}
-
-			draw_cycle_arrow_light (screennum, menu->arrow_x, menu->arrow_y, menu->x2, menu->y2);
+			/* BUG-REPORT G14: removed the first redraw block here - it used
+			 * menu->text[i] with the UNINITIALIZED loop variable `i` (the
+			 * for-loop only runs in the MENU_DOWN case) -> OOB read, and the
+			 * gadget was drawn a second time correctly right below. */
 
 			/* free bitmaps */
 
@@ -1440,7 +1494,7 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	// S2 max_text_len = 0;
     Sint16 x2, y2, text_x, text_y, menu_x, menu_y, menu_x2, menu_y2, menu_height;
     int text_height, text_width, max_text_width = 0, dummy;
-    U2 i;
+    S8 i;	// BUG-REPORT G18: was U2
     struct gadget_menu *menu;
 
 	U1 err = 0;
@@ -1464,8 +1518,16 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	if (sp == NULL)
 	{
 		printf ("set_gadet_menu: ERROR, stack corrupt!\n");
- 	   	return (NULL);
-   	}
+		return (NULL);
+	}
+
+	/* BUG-REPORT G18: validate max_texts - a negative value ended up as a
+	 * huge U2 menu_entries (OOB reads in all draw/event loops) */
+	if (max_texts <= 0 || max_texts > 65535)
+	{
+		printf ("set_gadet_menu: error invalid max_texts %lli!\n", max_texts);
+		return (NULL);
+	}
 
 	if (! screen[screennum].gadget)
     {
@@ -1473,7 +1535,7 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadet_menu: error gadget index out of range!\n");
         return (NULL);
@@ -1501,7 +1563,7 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	if (menu->text == NULL)
 	{
 		printf ("set_gadet_menu: error can't allocate menu text list!\n");
-		return (FALSE);
+		return (NULL);
 	}
 
     for (i = 0; i < max_texts; i++)
@@ -1579,6 +1641,13 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
    }
 
+	/* BUG-REPORT G18: validate the initial value against the entry count */
+	if (value < 0 || value >= max_texts)
+	{
+		printf ("set_gadet_menu: error value %lli out of range!\n", value);
+		return (NULL);
+	}
+
    text_len = strlen_safe ((const char *) &data[text_address], STRINGMOD_MAXSTRLEN);
 
    menu->menutext = (U1 *) malloc ((text_len + 1) * sizeof (U1));
@@ -1610,7 +1679,22 @@ U1 *set_gadget_menu (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     text_x = x + text_height;
     text_y = y + (text_height / 4);
 
-    menu_height = max_texts * (text_height + (text_height / 2));
+    /* BUG-REPORT G32: compute in S8 and validate - the max_texts *
+     * line-height product used to wrap the Sint16 menu_height when
+     * many entries were requested, giving nonsense geometry */
+    {
+        S8 menu_height_calc;
+
+        menu_height_calc = (S8) max_texts * ((S8) text_height + ((S8) text_height / 2));
+
+        if (menu_height_calc < -32768 || menu_height_calc > 32767)
+        {
+            printf ("error menu_height %lli out of Sint16 range!\n", menu_height_calc);
+            return (NULL);
+        }
+
+        menu_height = (Sint16) menu_height_calc;
+    }
 
     menu_x = x;
 
@@ -1661,11 +1745,26 @@ U1 draw_gadget_progress_bar (S2 screennum, U2 gadget_index, U1 selected)
 {
     struct gadget_progress_bar *progress;
 	Sint16 bar_x, bar_len;
+	S8 value;
 
     progress = (struct gadget_progress_bar *) screen[screennum].gadget[gadget_index].gptr;
 
+	/* BUG-REPORT G29: clamp the value to 0..100 - progress->value is an
+	 * S8, so values > 100 or negative ones drew the fill bar outside
+	 * the gadget or as an inverted rect */
+	value = progress->value;
+
+	if (value < 0)
+	{
+		value = 0;
+	}
+	if (value > 100)
+	{
+		value = 100;
+	}
+
 	bar_len = (progress->x2 - progress->x) - 2;
-	bar_x = progress->x + 1 + ((bar_len * progress->value) / 100);
+	bar_x = progress->x + 1 + ((bar_len * value) / 100);
 
     if (selected == GADGET_NOT_SELECTED)
     {
@@ -1724,6 +1823,12 @@ U1 draw_gadget_slider (S2 screennum, U2 gadget_index, U1 selected)
     }
 
     range = slider->max - slider->min;
+    /* BUG-REPORT G13: min == max is legal -> range == 0 caused division
+     * by zero (SIGFPE) below */
+    if (range == 0)
+    {
+        range = 1;
+    }
     range_pixel = slider->x2 - slider->x;
     value_gadget = slider->value - slider->min;
 
@@ -1731,13 +1836,6 @@ U1 draw_gadget_slider (S2 screennum, U2 gadget_index, U1 selected)
 
     pixel_ratio = range_pixel / range;      // pixels per each value
     slider_x1 = slider->x + ((range_pixel * value_percent) / 100);
-
-    printf ("draw_gagdet_slider: slider->x: %i\n", slider->x);
-    printf ("draw_gagdet_slider: slider_x1: %i\n", slider_x1);
-    printf ("draw_gagdet_slider: range_pixel: %i\n", range_pixel);
-    printf ("draw_gagdet_slider: slider->value: %lli\n", slider->value);
-    printf ("draw_gagdet_slider: slider->min: %lli\n", slider->min);
-    printf ("draw_gagdet_slider: slider->max: %lli\n", slider->max);
 
     // calculate slider width
     slider_x2 = slider_x1 + pixel_ratio;
@@ -1797,6 +1895,12 @@ U1 draw_gadget_slider_vert (S2 screennum, U2 gadget_index, U1 selected)
     }
 
     range = slider->max - slider->min;
+    /* BUG-REPORT G13: min == max is legal -> range == 0 caused division
+     * by zero (SIGFPE) below */
+    if (range == 0)
+    {
+        range = 1;
+    }
     range_pixel = slider->y2 - slider->y;
     value_gadget = slider->value - slider->min;
 
@@ -1804,13 +1908,6 @@ U1 draw_gadget_slider_vert (S2 screennum, U2 gadget_index, U1 selected)
 
     pixel_ratio = range_pixel / range;      // pixels per each value
     slider_y1 = slider->y + ((range_pixel * value_percent) / 100);
-
-    printf ("draw_gagdet_slider_vert: slider->x: %i\n", slider->x);
-    printf ("draw_gagdet_slide_vert: slider_y1: %i\n", slider_y1);
-    printf ("draw_gagdet_slider_vert: range_pixel: %i\n", range_pixel);
-    printf ("draw_gagdet_slider_vert: slider->value: %lli\n", slider->value);
-    printf ("draw_gagdet_slider_vert: slider->min: %lli\n", slider->min);
-    printf ("draw_gagdet_slider_vert: slider->max: %lli\n", slider->max);
 
     // calculate slider width
     slider_y2 = slider_y1 + pixel_ratio;
@@ -1842,7 +1939,9 @@ U1 draw_gadget_string (S2 screennum, U2 gadget_index, U1 selected)
 {
     S2 value_len;
     Sint16 cursor_x;
-	U1 stars[GADGET_STRING_PASSWD_STARS];
+	U1 *stars;
+	U1 *show, *show_trunc = NULL;	// BUG-REPORT G31
+	S2 show_len;
 	S2 i;
 
     struct gadget_string *string;
@@ -1863,32 +1962,68 @@ U1 draw_gadget_string (S2 screennum, U2 gadget_index, U1 selected)
     value_len = strlen_safe ((const char *) string->value, STRINGMOD_MAXSTRLEN);
     if (value_len > 0)
     {
-        if (value_len <= string->visible_len)
+        /* BUG-REPORT G31: when the value is longer than the gadget, the
+         * whole value rendering used to be skipped - the input field
+         * appeared empty even though it contains text. Draw a truncated
+         * version (the first visible_len chars) instead. */
+
+        show_len = value_len;
+        show = string->value;
+
+        if (show_len > string->visible_len)
         {
-            /* value string fits in gadget */
+            show_trunc = (U1 *) malloc ((string->visible_len + 1) * sizeof (U1));
+            if (show_trunc == NULL)
+            {
+                printf ("draw_gadget_string: error: can't allocate truncated string buffer!\n");
+                return (FALSE);
+            }
 
-			if (string->passwd == 0)
-			{
-	            if (! draw_text_ttf (surf, screennum, string->value, string->input_x, string->input_y, screen[screennum].gadget_color.text_light.r, screen[screennum].gadget_color.text_light.g, screen[screennum].gadget_color.text_light.b))
-            	{
-                	return (FALSE);
-            	}
-			}
-			else
-			{
-				// show value_len chars as password input in stars as chars
-				for (i = 0; i < value_len; i++)
-				{
-					stars[i] = '*';
-				}
-				stars[i] = '\0';
+            memcpy (show_trunc, string->value, string->visible_len);
+            show_trunc[string->visible_len] = '\0';
 
-				if (! draw_text_ttf (surf, screennum, stars, string->input_x, string->input_y, screen[screennum].gadget_color.text_light.r, screen[screennum].gadget_color.text_light.g, screen[screennum].gadget_color.text_light.b))
-            	{
-                	return (FALSE);
-            	}
-			}
+            show = show_trunc;
+            show_len = string->visible_len;
         }
+
+		if (string->passwd == 0)
+		{
+            if (! draw_text_ttf (surf, screennum, show, string->input_x, string->input_y, screen[screennum].gadget_color.text_light.r, screen[screennum].gadget_color.text_light.g, screen[screennum].gadget_color.text_light.b))
+            {
+                free (show_trunc);
+            	return (FALSE);
+            }
+		}
+		else
+		{
+            /* BUG-REPORT G2: +1 for the NUL terminator written below
+             * (calloc(value_len) overflowed by one byte) */
+            stars = calloc (show_len + 1, sizeof (U1));
+            if (stars == NULL)
+            {
+                printf ("draw_gadget_string: error: can't allocate star string buffer!\n");
+                free (show_trunc);
+            	return (FALSE);
+            }
+
+			// show show_len chars as password input in stars as chars
+			for (i = 0; i < show_len; i++)
+			{
+				stars[i] = '*';
+			}
+			stars[i] = '\0';
+
+            if (! draw_text_ttf (surf, screennum, stars, string->input_x, string->input_y, screen[screennum].gadget_color.text_light.r, screen[screennum].gadget_color.text_light.g, screen[screennum].gadget_color.text_light.b))
+            {
+                free (stars);
+                free (show_trunc);
+            	return (FALSE);
+            }
+
+            free (stars);
+		}
+
+        free (show_trunc);
     }
 
     if (selected == GADGET_SELECTED)
@@ -2013,7 +2148,11 @@ U1 draw_gadget_string_multiline (S2 screennum, U2 gadget_index, U1 selected)
         {
             /* init cursor position */
 			string->cursor_pos_x = 0;
-			string->cursor_pos_y = string->input_y;
+			/* BUG-REPORT G26: cursor_pos_y is a LINE index everywhere
+			 * else (compared against text_lines, multiplied by
+			 * cursor_height below) - initializing it to the PIXEL
+			 * coordinate input_y put the cursor far off-screen */
+			string->cursor_pos_y = 0;
         }
 
         /* draw cursor */
@@ -2086,28 +2225,30 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 
 	while (wait)
 	{
-        /*
+		/* BUG-REPORT G12: the error check was commented out and the
+		 * return value ignored - on a WaitEvent failure the loop would
+		 * spin forever on a stale/garbage event */
 		if (! SDL_WaitEvent (&event))
 		{
 			printf ("event_gadget_string: error can't wait for event!\n");
 			free (string_buf);
-			return FALSE;
+			return (FALSE);
 		}
-        */
-
-       
-        SDL_WaitEvent (&event);
 
 		value_len = strlen_safe ((const char *) string->value, STRINGMOD_MAXSTRLEN);
 
 		switch (event.type)
 		{
+			/* BUG-REPORT G12: don't ignore the window close request */
+			case SDL_EVENT_QUIT:
+				wait = FALSE;
+				break;
+
 			case SDL_EVENT_KEY_DOWN:
 				key = event.key.key;
 				switch (key)
 				{
 					case SDLK_BACKSPACE:
-						printf ("event_gadget_string: BACKSPACE\n");
 
 						if (string->insert_pos > 0)
 						{
@@ -2126,7 +2267,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_DELETE:
-						printf ("event_gadget_string: DELETE\n");
 
 						strremoveright (string_buf, string->value, string->insert_pos);
 						my_strcpy (string->value, string_buf);
@@ -2141,7 +2281,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_LEFT:
-						printf ("event_gadget_string: CURSOR LEFT\n");
 
 						if (string->cursor_pos > 0)
 						{
@@ -2158,7 +2297,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_RIGHT:
-						printf ("event_gadget_string: CURSOR RIGHT\n");
 
 						if (string->cursor_pos < value_len)
 						{
@@ -2174,7 +2312,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_RETURN:
-						printf ("event_gadget_string: RETURN\n");
 						wait = FALSE;
 						break;
 
@@ -2190,8 +2327,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 
 				case SDL_EVENT_TEXT_INPUT:
 					/* update the composition text */
-
-					printf ("DEBUG: SDL_EVENT_TEXT_INPUT\n");
 
 					i = 0; insert_pos = string->insert_pos;
 
@@ -2209,7 +2344,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -92 && event.text.text[i - 1] == -61)
 								{
 									// ä
-									printf ("key: ä\n");
 
 									strinsertchar (string_buf, string->value, 228, insert_pos);
 
@@ -2227,7 +2361,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -124 && event.text.text[i - 1] == -61)
 								{
 									// Ä
-									printf ("key: Ä\n");
 
 									strinsertchar (string_buf, string->value, 196, insert_pos);
 
@@ -2246,7 +2379,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -74 && event.text.text[i - 1] == -61)
 								{
 									// ö
-									printf ("key: ö\n");
 
 									strinsertchar (string_buf, string->value, 246, insert_pos);
 
@@ -2264,7 +2396,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -106 && event.text.text[i - 1] == -61)
 								{
 									// Ö
-									printf ("key: Ö\n");
 
 									strinsertchar (string_buf, string->value, 214, insert_pos);
 
@@ -2282,7 +2413,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								// ü Ü
 								if (event.text.text[i] == -68 && event.text.text[i - 1] == -61)
 								{
-									printf ("key: ü\n");
 									// ü
 									strinsertchar (string_buf, string->value, 252, insert_pos);
 
@@ -2300,7 +2430,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -100 && event.text.text[i - 1] == -61)
 								{
 									// Ü
-									printf ("key: Ü\n");
 
 									strinsertchar (string_buf, string->value, 220, insert_pos);
 
@@ -2318,7 +2447,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -97 && event.text.text[i - 1] == -61)
 								{
 									// ß
-									printf ("key: ß\n");
 
 									strinsertchar (string_buf, string->value, 223, insert_pos);
 
@@ -2336,7 +2464,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -89 && event.text.text[i - 1] == -62)
 								{
 									// §
-									printf ("key: §\n");
 
 									strinsertchar (string_buf, string->value, 167, insert_pos);
 
@@ -2355,7 +2482,6 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -126 && event.text.text[i - 1] == -30)
 								{
 									// € Euro char
-									printf ("key: €\n");
 
 									strinsertchar (string_buf, string->value, 128, insert_pos);
 
@@ -2387,11 +2513,17 @@ U1 event_gadget_string (S2 screennum, U2 gadget_index)
 								string->insert_pos++;
 							}
 						}
-						if (i >= 1)
+						/* BUG-REPORT G27: this used to `break` after the
+						 * first character, so multi-character input (paste,
+						 * IME) lost everything but the first character.
+						 * Always advance on negative bytes that were not
+						 * consumed as a UTF-8 pair (otherwise the loop
+						 * would spin forever on them). */
+						if (event.text.text[i] == '\0')
 						{
 							break;
 						}
-						if (i == 0)
+						if (event.text.text[i] < 0)
 						{
 							i++;
 						}
@@ -2477,27 +2609,30 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 
 	while (wait)
 	{
-        /*
+		/* BUG-REPORT G12: the error check was commented out and the
+		 * return value ignored - on a WaitEvent failure the loop would
+		 * spin forever on a stale/garbage event */
 		if (! SDL_WaitEvent (&event))
 		{
 			printf ("event_gadget_string_multiline: error can't wait for event!\n");
 			free (string_buf);
-			return FALSE;
+			return (FALSE);
 		}
-        */
-
-        SDL_WaitEvent (&event);
 
 		value_len = string->visible_len;
 
 		switch (event.type)
 		{
+			/* BUG-REPORT G12: don't ignore the window close request */
+			case SDL_EVENT_QUIT:
+				wait = FALSE;
+				break;
+
 			case SDL_EVENT_KEY_DOWN:
 				key = event.key.key;
 				switch (key)
 				{
 					case SDLK_BACKSPACE:
-						printf ("event_gadget_string_multiline: BACKSPACE\n");
 
 						if (string->insert_pos > 0)
 						{
@@ -2529,7 +2664,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_DELETE:
-						printf ("event_gadget_string_multiline: DELETE\n");
 
 						strremoveright (string_buf, string->value, string->insert_pos);
 						my_strcpy (string->value, string_buf);
@@ -2544,7 +2678,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_LEFT:
-						printf ("event_gadget_string_multiline: CURSOR LEFT\n");
 
 						if (string->cursor_pos_x > 0)
 						{
@@ -2569,7 +2702,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_RIGHT:
-                        printf ("event_gadget_string_multiline: CURSOR RIGHT\n");
 
 						string_len = strlen_safe ((const char *) string->value, (string->visible_len * string->text_lines));
 
@@ -2598,24 +2730,29 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 						}
 						break;
 
-						// FIXME, how can it be done safe???
 					case SDLK_UP:
-						printf ("event_gadget_string_multiline: CURSOR UP\n");
 
                         string_len = strlen_safe ((const char *) string->value, (string->visible_len * string->text_lines));
 
 						if (string->cursor_pos_y > 0)
 						{
 							string->cursor_pos_y--;
-                            if (string_len < string->visible_len)
-                            {
-                                string->insert_pos = (string->cursor_pos_y * string_len) + string->cursor_pos_x;
-                            }
-                            else 
-                            {
-                                string->insert_pos = (string->cursor_pos_y * string->visible_len) + string->cursor_pos_x;
-                            }
-							
+
+							/* BUG-REPORT G26 (the FIXME above): the line
+							 * stride is always visible_len - the old code
+							 * used the actual string length for short
+							 * texts, giving a wrong insert position.
+							 * Clamp to the text length so a cursor x past
+							 * the end of the target line cannot push
+							 * insert_pos beyond the string (strinsertchar
+							 * would then read past the NUL). */
+							string->insert_pos = (string->cursor_pos_y * string->visible_len) + string->cursor_pos_x;
+
+							if (string->insert_pos > string_len)
+							{
+								string->insert_pos = string_len;
+							}
+
 							if (! draw_gadget_string_multiline (screennum, gadget_index, GADGET_SELECTED))
 							{
 								free (string_buf);
@@ -2630,7 +2767,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
                         S2 input_row;
                         S2 max_cursor_x;
 
-						printf ("event_gadget_string_multiline: CURSOR DOWN\n");
                         string_len = strlen_safe ((const char *) string->value, (string->visible_len * string->text_lines));
 
 						if (string->cursor_pos_y < string->text_lines - 1)
@@ -2646,6 +2782,14 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
                                 }
 							    string->cursor_pos_y++;
 							    string->insert_pos = (string->cursor_pos_y * string->visible_len) + string->cursor_pos_x;
+
+								/* BUG-REPORT G26: clamp like the UP key -
+								 * insert_pos must not run past the text
+								 * (strinsertchar would read past the NUL) */
+								if (string->insert_pos > string_len)
+								{
+									string->insert_pos = string_len;
+								}
 							    if (! draw_gadget_string_multiline (screennum, gadget_index, GADGET_SELECTED))
 							    {
 								    free (string_buf);
@@ -2657,7 +2801,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 						break;
 
 					case SDLK_RETURN:
-						printf ("event_gadget_string_multiline: RETURN\n");
 						wait = FALSE;
 						break;
 
@@ -2694,6 +2837,14 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 
                             for (i = 0; i < chars_to_line_end; i++)
                             {
+                                /* BUG-REPORT G4: capacity check was missing
+                                 * here (present in all other insert paths) -
+                                 * the loop could overflow string_buf */
+                                if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) >= (string->visible_len * string->text_lines) - 2)
+                                {
+                                    break;
+                                }
+
                                 strinsertchar (string_buf, string->value, ' ', string->insert_pos);
                                 my_strcpy (string->value, string_buf);
 
@@ -2727,8 +2878,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 				case SDL_EVENT_TEXT_INPUT:
 					/* update the composition text */
 
-					printf ("DEBUG: SDL_EVENT_TEXT_INPUT\n");
-
 					i = 0; insert_pos = string->insert_pos;
 
 					while (event.text.text[i] != '\0')
@@ -2745,7 +2894,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -92 && event.text.text[i - 1] == -61)
 								{
 									// ä
-									printf ("key: ä\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -2782,7 +2930,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -124 && event.text.text[i - 1] == -61)
 								{
 									// Ä
-									printf ("key: Ä\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -2820,7 +2967,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -74 && event.text.text[i - 1] == -61)
 								{
 									// ö
-									printf ("key: ö\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -2857,7 +3003,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -106 && event.text.text[i - 1] == -61)
 								{
 									// Ö
-									printf ("key: Ö\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -2894,7 +3039,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								// ü Ü
 								if (event.text.text[i] == -68 && event.text.text[i - 1] == -61)
 								{
-									printf ("key: ü\n");
 									// ü
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
@@ -2932,7 +3076,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -100 && event.text.text[i - 1] == -61)
 								{
 									// Ü
-									printf ("key: Ü\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -2969,7 +3112,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -97 && event.text.text[i - 1] == -61)
 								{
 									// ß
-									printf ("key: ß\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -3006,7 +3148,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -89 && event.text.text[i - 1] == -62)
 								{
 									// §
-									printf ("key: §\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -3044,7 +3185,6 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 								if (event.text.text[i] == -126 && event.text.text[i - 1] == -30)
 								{
 									// € Euro char
-									printf ("key: €\n");
 
 									if (strlen_safe ((const char *) string_buf, (string->visible_len * string->text_lines)) < (string->visible_len * string->text_lines) - 2)
 									{
@@ -3115,11 +3255,17 @@ U1 event_gadget_string_multiline (S2 screennum, U2 gadget_index)
 
 							//}
 						}
-						if (i >= 1)
+						/* BUG-REPORT G27: this used to `break` after the
+						 * first character, so multi-character input (paste,
+						 * IME) lost everything but the first character.
+						 * Always advance on negative bytes that were not
+						 * consumed as a UTF-8 pair (otherwise the loop
+						 * would spin forever on them). */
+						if (event.text.text[i] == '\0')
 						{
 							break;
 						}
-						if (i == 0)
+						if (event.text.text[i] < 0)
 						{
 							i++;
 						}
@@ -3171,8 +3317,8 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
      Sint16 slider_x1;
      Sint16 slider_x2;
      float xf, yf;
-	 S8 x ALIGN;
-	 S8 y ALIGN;
+	 S8 x ALIGN = 0;	// BUG: were uninitialized - read when the first
+	 S8 y ALIGN = 0;	// event was not a left-button press
      U1 wait;
 
      struct gadget_slider *slider;
@@ -3181,6 +3327,12 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
      // calculate position and size of slider
 
      range = slider->max - slider->min;
+     /* BUG-REPORT G13: min == max is legal -> range == 0 caused division
+      * by zero (SIGFPE) below */
+     if (range == 0)
+     {
+         range = 1;
+     }
      range_pixel = slider->x2 - slider->x;
      value_gadget = slider->value - slider->min;
 
@@ -3235,7 +3387,12 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
                      }
                      break;
 
- #if __ANDROID__
+ /* BUG-REPORT B1: disabled - this block can never compile: SDL_ACTIVEEVENT
+ * and SDL_VIDEORESIZE were removed in SDL3, `resized` is not declared,
+ * and reopen_screen()/restore_screen() do not exist in this codebase.
+ * Rewrite against the SDL3 window events (SDL_EVENT_WINDOW_RESIZED etc.)
+ * if Android resize support is ever needed. */
+#if 0
  				case SDL_ACTIVEEVENT:
  					resized = 0;
 
@@ -3277,7 +3434,6 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
 
                      if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                      {
-                         printf ("gadget_slider: drawing slider %i selected.\n", gadget_index);
 
                          if (! draw_gadget_slider (screennum, gadget_index, GADGET_SELECTED))
                          {
@@ -3287,7 +3443,6 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
                     }
                     else
                     {
-                        printf ("gadget_slider: drawing button %i normal.\n", gadget_index);
 
                         if (! draw_gadget_slider (screennum, gadget_index, GADGET_NOT_SELECTED))
                         {
@@ -3307,7 +3462,6 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
                 {
                     /* gadget was selected */
 
-                    printf ("gadget_slider: drawing slider %i selected.\n", gadget_index);
 
                     mouse_button_slide = 1;
                     while (mouse_button_slide == 1)
@@ -3327,6 +3481,10 @@ U1 *event_gadget_slider (S2 screennum, U2 gadget_index)
                         // calculate position and size of slider
 
                         range = slider->max - slider->min;
+                        if (range == 0)   /* BUG-REPORT G13 */
+                        {
+                            range = 1;
+                        }
                         range_pixel = slider->x2 - slider->x;
                         value_gadget = slider->value - slider->min;
 
@@ -3401,7 +3559,8 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
      Sint16 slider_y2;
      Sint16 slider_x1;
      Sint16 slider_x2;
-     int x, y;
+     int x = 0, y = 0;	// BUG: were uninitialized - read when the first
+				// event was not a left-button press
 	 float xf, yf;
      U1 wait;
 
@@ -3411,6 +3570,12 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
      // calculate position and size of slider
 
      range = slider->max - slider->min;
+     /* BUG-REPORT G13: min == max is legal -> range == 0 caused division
+      * by zero (SIGFPE) below */
+     if (range == 0)
+     {
+         range = 1;
+     }
      range_pixel = slider->y2 - slider->y;
      value_gadget = slider->value - slider->min;
 
@@ -3467,7 +3632,12 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
                      }
                      break;
 
- #if __ANDROID__
+ /* BUG-REPORT B1: disabled - this block can never compile: SDL_ACTIVEEVENT
+ * and SDL_VIDEORESIZE were removed in SDL3, `resized` is not declared,
+ * and reopen_screen()/restore_screen() do not exist in this codebase.
+ * Rewrite against the SDL3 window events (SDL_EVENT_WINDOW_RESIZED etc.)
+ * if Android resize support is ever needed. */
+#if 0
  				case SDL_ACTIVEEVENT:
  					resized = 0;
 
@@ -3509,7 +3679,6 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
 
                      if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                      {
-                         printf ("gadget_slider: drawing slider %i selected.\n", gadget_index);
 
                          if (! draw_gadget_slider_vert (screennum, gadget_index, GADGET_SELECTED))
                          {
@@ -3519,7 +3688,6 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
                     }
                     else
                     {
-                        printf ("gadget_slider: drawing button %i normal.\n", gadget_index);
 
                         if (! draw_gadget_slider_vert (screennum, gadget_index, GADGET_NOT_SELECTED))
                         {
@@ -3539,7 +3707,6 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
                 {
                     /* gadget was selected */
 
-                    printf ("gadget_slider: drawing slider %i selected.\n", gadget_index);
 
                     mouse_button_slide = 1;
                     while (mouse_button_slide == 1)
@@ -3559,6 +3726,10 @@ U1 *event_gadget_slider_vert (S2 screennum, U2 gadget_index)
                         // calculate position and size of slider
 
                         range = slider->max - slider->min;
+                        if (range == 0)   /* BUG-REPORT G13 */
+                        {
+                            range = 1;
+                        }
                         range_pixel = slider->y2 - slider->y;
                         value_gadget = slider->value - slider->min;
 
@@ -3623,10 +3794,12 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     Uint8 buttonmask, mouse_button, double_click, select;
     U2 i;
     S4 value, old_value;
-    int x, y;
+    int x = 0, y = 0;	// BUG: were uninitialized - read when the first
+			// event was not a left-button press
 	float xf, yf;
 	S8 text_address ALIGN;
     S8 text_len ALIGN;
+	S2 wait_errors = 0;	// BUG-REPORT G12
 	// U1 resized = 0;
 
     struct gadget_button *button;
@@ -3669,13 +3842,22 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
             gadget_event_wait:
             if (! SDL_WaitEvent (&event))
             {
-                // printf ("gadget_event: error can't wait for event!\n");
-                // return (NULL);
+                /* BUG-REPORT G12: was an endless retry loop - bail out
+                 * after repeated failures instead of hanging forever */
+                wait_errors++;
+                if (wait_errors > 100)
+                {
+                    printf ("gadget_event: error can't wait for event!\n");
+                    return (NULL);
+                }
+
                 SDL_Delay (100);
 
                 SDL_PumpEvents ();
                 goto gadget_event_wait;
             }
+
+            wait_errors = 0;
 
             switch (event.type)
             {
@@ -3688,7 +3870,17 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                     }
                     break;
 
-#if __ANDROID__
+                /* BUG-REPORT G12: don't ignore the window close request */
+                case SDL_EVENT_QUIT:
+                    printf ("gadget_event: quit requested!\n");
+                    return (NULL);
+
+/* BUG-REPORT B1: disabled - this block can never compile: SDL_ACTIVEEVENT
+ * and SDL_VIDEORESIZE were removed in SDL3, `resized` is not declared,
+ * and reopen_screen()/restore_screen() do not exist in this codebase.
+ * Rewrite against the SDL3 window events (SDL_EVENT_WINDOW_RESIZED etc.)
+ * if Android resize support is ever needed. */
+#if 0
 				case SDL_ACTIVEEVENT:
 					resized = 0;
 
@@ -3740,7 +3932,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 if ((x > button->x && x < button->x2) && (y > button->y && y < button->y2))
                                 {
-                                    printf ("gadget_event: drawing button %i selected.\n", i);
 
                                     if (! draw_gadget_button (screennum, i, GADGET_SELECTED))
                                     {
@@ -3750,7 +3941,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 }
                                 else
                                 {
-                                    printf ("gadget_event: drawing button %i normal.\n", i);
 
                                     if (! draw_gadget_button (screennum, i, GADGET_NOT_SELECTED))
                                     {
@@ -3770,7 +3960,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             {
                                 /* gadget was selected */
 
-                                printf ("gadget_event: button gadget %i selected.\n", i);
 
                                 // return-start
 								sp = stpushi (i, sp, sp_bottom);
@@ -3827,7 +4016,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 if ((x > checkbox->x && x < checkbox->x2) && (y > checkbox->y && y < checkbox->y2))
                                 {
-                                    printf ("gadget_event: drawing checkbox %i selected.\n", i);
 
                                     if (! draw_gadget_checkbox (screennum, i, GADGET_SELECTED, checkbox->value))
                                     {
@@ -3837,7 +4025,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 }
                                 else
                                 {
-                                    printf ("gadget_event: drawing checkbox %i normal.\n", i);
 
                                     if (! draw_gadget_checkbox (screennum, i, GADGET_NOT_SELECTED, checkbox->value))
                                     {
@@ -3872,7 +4059,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                     return (NULL);
                                 }
 
-                                printf ("gadget_event: checkbox gadget %i selected.\n", i);
 
 								sp = stpushi (i, sp, sp_bottom);
 								if (sp == NULL)
@@ -3926,7 +4112,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 if ((x > cycle->x && x < cycle->x2) && (y > cycle->y && y < cycle->y2))
                                 {
-                                    printf ("gadget_event: drawing cycle %i selected.\n", i);
 
                                     if (! draw_gadget_cycle (screennum, i, GADGET_SELECTED, cycle->value))
                                     {
@@ -3936,7 +4121,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 }
                                 else
                                 {
-                                    printf ("gadget_event: drawing cycle %i normal.\n", i);
 
                                     if (! draw_gadget_cycle (screennum, i, GADGET_NOT_SELECTED, cycle->value))
                                     {
@@ -4052,7 +4236,7 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 #else
                                     while (mouse_button == 0)
                                     {
-                                        SDL_Delay (100);
+                                        SDL_Delay (200);
 
                                         SDL_PumpEvents ();
                                         buttonmask = SDL_GetMouseState (&xf, &yf);
@@ -4105,6 +4289,7 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                         }
                                     }
                                 }
+
                                 SDL_Delay (100);
 
                                 if (! draw_gadget_cycle (screennum, i, GADGET_MENU_UP, cycle->value))
@@ -4113,7 +4298,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                     return (NULL);
                                 }
 
-                                printf ("gadget_event: cycle gadget %i selected.\n", i);
 
 								sp = stpushi (i, sp, sp_bottom);
 								if (sp == NULL)
@@ -4167,7 +4351,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 if ((x > string->x && x < string->x2) && (y > string->y && y < string->y2))
                                 {
-                                    printf ("gadget_event: drawing string %i selected.\n", i);
 
                                     if (! event_gadget_string (screennum, i))
                                     {
@@ -4178,7 +4361,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 									{
 										/* gadget was selected */
 
-										printf ("gadget_event: drawing string %i normal.\n", i);
 
 										if (! draw_gadget_string (screennum, i, GADGET_NOT_SELECTED))
 										{
@@ -4230,7 +4412,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 }
                                 else
                                 {
-                                    printf ("gadget_event: drawing string %i normal.\n", i);
 
                                     if (! draw_gadget_string (screennum, i, GADGET_NOT_SELECTED))
                                     {
@@ -4250,7 +4431,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             {
                                 /* gadget was selected */
 
-                                printf ("gadget_event: string gadget %i selected.\n", i);
 
 								sp = stpushi (i, sp, sp_bottom);
 								if (sp == NULL)
@@ -4318,7 +4498,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 						            if ((x > string_multiline->x && x < string_multiline->x2) && (y > string_multiline->y && y < string_multiline->y2))
 						            {
-						                printf ("gadget_event: drawing string_multiline %i selected.\n", i);
 
 						                if (! event_gadget_string_multiline (screennum, i))
 						                {
@@ -4329,7 +4508,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 						                {
 						                    /* gadget was selected */
 
-						                    printf ("gadget_event: drawing string_multiline %i normal.\n", i);
 
 						                    if (! draw_gadget_string_multiline (screennum, i, GADGET_NOT_SELECTED))
 						                    {
@@ -4381,7 +4559,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 						            }
 						            else
 						            {
-						                printf ("gadget_event: drawing string_multiline %i normal.\n", i);
 
 						                if (! draw_gadget_string_multiline (screennum, i, GADGET_NOT_SELECTED))
 						                {
@@ -4401,7 +4578,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 						        {
 						            /* gadget was selected */
 
-						            printf ("gadget_event: string_multiline gadget %i selected.\n", i);
 
 						            sp = stpushi (i, sp, sp_bottom);
 						            if (sp == NULL)
@@ -4481,7 +4657,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 									box->selected = 0;
 								}
 
-                                printf ("gadget_event: box gadget %i selected.\n", i);
 
                                 /* send data */
 
@@ -4539,7 +4714,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                             if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                             {
-                                printf ("gadget_event: drawing slider %i selected.\n", i);
 
                                 if (! event_gadget_slider (screennum, i))
                                 {
@@ -4550,7 +4724,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 {
                                     /* gadget was selected */
 
-                                    printf ("gadget_event: drawing slider %i normal.\n", i);
 
                                     if (! draw_gadget_slider (screennum, i, GADGET_NOT_SELECTED))
                                     {
@@ -4589,7 +4762,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             }
                             else
                             {
-                                printf ("gadget_event: drawing slider gadget %i normal.\n", i);
 
                                 if (! draw_gadget_slider (screennum, i, GADGET_NOT_SELECTED))
                                 {
@@ -4599,17 +4771,18 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             }
                         }
 
-                        if (! draw_gadget_slider (screennum, i, GADGET_NOT_SELECTED))
-                        {
-                            printf ("gadget_event: error can't draw gadget!\n");
-                            return (NULL);
-                        }
+                        /* BUG-REPORT G33: an unconditional redraw ran
+                         * here for EVERY slider on every event pass,
+                         * including inactive ones. All paths that can
+                         * leave a slider drawn in the selected state
+                         * already redraw it above (after the drag, and
+                         * when the mouse is released outside), so this
+                         * extra redraw is removed. */
 
                         if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                         {
                             /* gadget was selected */
 
-                            printf ("gadget_event: slider gadget %i selected.\n", i);
 
                             sp = stpushi (i, sp, sp_bottom);
                             if (sp == NULL)
@@ -4663,7 +4836,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                             if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                             {
-                                printf ("gadget_event: drawing slider vert %i selected.\n", i);
 
                                 if (! event_gadget_slider_vert (screennum, i))
                                 {
@@ -4674,7 +4846,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 {
                                     /* gadget was selected */
 
-                                    printf ("gadget_event: drawing slider vert %i normal.\n", i);
 
                                     if (! draw_gadget_slider_vert (screennum, i, GADGET_NOT_SELECTED))
                                     {
@@ -4713,7 +4884,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             }
                             else
                             {
-                                printf ("gadget_event: drawing slider gadget vert %i normal.\n", i);
 
                                 if (! draw_gadget_slider_vert (screennum, i, GADGET_NOT_SELECTED))
                                 {
@@ -4723,11 +4893,8 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                             }
                         }
 
-                        if (! draw_gadget_slider_vert (screennum, i, GADGET_NOT_SELECTED))
-                        {
-                            printf ("gadget_event: error can't draw gadget!\n");
-                            return (NULL);
-                        }
+                        /* BUG-REPORT G33: same unconditional extra redraw
+                         * as in the GADGET_SLIDER case above - removed. */
 
                         if ((x > slider->x && x < slider->x2) && (y > slider->y && y < slider->y2))
                         {
@@ -4786,7 +4953,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 if ((x > menu->x && x < menu->x2) && (y > menu->y && y < menu->y2))
                                 {
-                                    printf ("gadget_event: drawing menu %i selected.\n", i);
 
                                     if (! draw_gadget_menu (screennum, i, GADGET_SELECTED, menu->value))
                                     {
@@ -4796,7 +4962,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                 }
                                 else
                                 {
-                                    printf ("gadget_event: drawing menu %i normal.\n", i);
 
                                     if (! draw_gadget_menu (screennum, i, GADGET_NOT_SELECTED, menu->value))
                                     {
@@ -4955,10 +5120,28 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
                                 wait = TRUE;
 
-                                while (wait)
+                                /* BUG-REPORT G11: the old code busy-waited
+                                 * at 100% CPU until the button was released
+                                 * (and hung forever if it never was). Use
+                                 * blocking waits with a timeout instead. */
                                 {
+                                    Uint32 up_wait_start = SDL_GetTicks ();
+
                                     while (SDL_PollEvent (&event))
                                     {
+                                        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.down == false)
+                                        {
+                                            wait = FALSE;
+                                        }
+                                    }
+
+                                    while (wait && SDL_GetTicks () - up_wait_start < 10000)
+                                    {
+                                        if (! SDL_WaitEventTimeout (&event, 100))
+                                        {
+                                            continue;
+                                        }
+
                                         if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.down == false)
                                         {
                                             wait = FALSE;
@@ -4973,7 +5156,6 @@ U1 *gadget_event (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
                                     return (NULL);
                                 }
 
-                                printf ("gadget_event: menu gadget %i selected.\n", i);
 
 								sp = stpushi (i, sp, sp_bottom);
 								if (sp == NULL)
@@ -5071,7 +5253,7 @@ U1 *set_gadget_button (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		return (NULL);
 	}
 
-	if (gadget_index >= gadgets)
+	if (gadget_index < 0 || gadget_index >= gadgets)
 	{
 		printf ("set_gadget_button: error gadget index out of range!\n");
 		return (NULL);
@@ -5206,7 +5388,7 @@ U1 *set_gadget_progress_bar (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_progress_bar: error gadget index out of range!\n");
         return (NULL);
@@ -5263,9 +5445,6 @@ U1 *set_gadget_progress_bar (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     progress->text_x = text_x;
     progress->text_y = text_y;
 	progress->value = value;
-
-	printf ("progress_bar %lli, value: %lli\n", gadget_index, progress->value);
-    printf ("progress_bar text: '%s'\n\n", &data[text_address]);
 
     if (! draw_gadget_progress_bar (screennum, gadget_index, GADGET_NOT_SELECTED))
     {
@@ -5344,7 +5523,7 @@ U1 *set_gadget_checkbox (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_checkbox: error gadget index out of range!\n");
         return (NULL);
@@ -5421,7 +5600,7 @@ U1 *set_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	// S2 max_text_len = 0;
     Sint16 x2, y2, text_x, text_y, menu_x, menu_y, menu_x2, menu_y2, menu_height;
     int text_height, text_width, max_text_width = 0, dummy;
-    U2 i;
+    S8 i;	// BUG-REPORT G18: was U2
     struct gadget_cycle *cycle;
 
 	U1 err = 0;
@@ -5448,13 +5627,21 @@ U1 *set_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
  	   	return (NULL);
    	}
 
+	/* BUG-REPORT G18: validate max_texts - a negative value ended up as a
+	 * huge U2 menu_entries (OOB reads in all draw/event loops) */
+	if (max_texts <= 0 || max_texts > 65535)
+	{
+		printf ("set_gadget_cycle: error invalid max_texts %lli!\n", max_texts);
+		return (NULL);
+	}
+
 	if (! screen[screennum].gadget)
     {
         printf ("set_gadget_cycle: error gadget list not allocated!\n");
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_cycle: error gadget index out of range!\n");
         return (NULL);
@@ -5482,7 +5669,7 @@ U1 *set_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	if (cycle->text == NULL)
 	{
 		printf ("set_gadget_cycle: error can't allocate menu text list!\n");
-		return (FALSE);
+		return (NULL);
 	}
 
     for (i = 0; i < max_texts; i++)
@@ -5561,6 +5748,14 @@ U1 *set_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
    }
 
+	/* BUG-REPORT G18/G6: validate the initial value against the entry
+	 * count - it is stored and later used to index cycle->text[] */
+	if (value < 0 || value >= max_texts)
+	{
+		printf ("set_gadget_cycle: error value %lli out of range!\n", value);
+		return (NULL);
+	}
+
     /* layout cycle */
 
     x2 = x + max_text_width + text_height * 2 + (text_height + (text_height / 2));
@@ -5569,7 +5764,22 @@ U1 *set_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     text_x = x + text_height;
     text_y = y + (text_height / 4);
 
-    menu_height = max_texts * (text_height + (text_height / 2));
+    /* BUG-REPORT G32: compute in S8 and validate - the max_texts *
+     * line-height product used to wrap the Sint16 menu_height when
+     * many entries were requested, giving nonsense geometry */
+    {
+        S8 menu_height_calc;
+
+        menu_height_calc = (S8) max_texts * ((S8) text_height + ((S8) text_height / 2));
+
+        if (menu_height_calc < -32768 || menu_height_calc > 32767)
+        {
+            printf ("error menu_height %lli out of Sint16 range!\n", menu_height_calc);
+            return (NULL);
+        }
+
+        menu_height = (Sint16) menu_height_calc;
+    }
 
     menu_x = x;
 
@@ -5682,6 +5892,15 @@ U1 *set_gadget_string (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
  	   return (NULL);
     }
 
+    /* BUG-REPORT G3: string_visible_len was never validated. Values above
+     * gadget_string_string_len (1024) overflowed string_buf/value in
+     * event_gadget_string (heap) and the old stars[] buffer (stack). */
+    if (string_visible_len <= 0 || string_visible_len > screen[screennum].gadget_string_string_len)
+    {
+        printf ("set_gadget_string: error invalid visible length %lli!\n", string_visible_len);
+        return (NULL);
+    }
+
     if (strlen_safe ((const char *) &data[value_address], STRINGMOD_MAXSTRLEN) > screen[screennum].gadget_string_string_len)
     {
         printf ("set_gadget_string: error string value overflow!\n");
@@ -5696,7 +5915,7 @@ U1 *set_gadget_string (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_string: error gadget index out of range!\n");
         return (NULL);
@@ -5770,7 +5989,23 @@ U1 *set_gadget_string (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     text_y = y + (text_height / 4);
 
     x = text_x + text_width + text_height;
-    x2 = (x + (string_visible_len + 1) * char_width) + (char_width * 2);
+
+    /* BUG-REPORT G32: compute in S8 and validate - the visible_len *
+     * char_width product used to wrap the Sint16 x2 with long strings
+     * or a wide font, giving a negative gadget width */
+    {
+        S8 x2_calc;
+
+        x2_calc = (S8) x + ((string_visible_len + 1) * (S8) char_width) + ((S8) char_width * 2);
+
+        if (x2_calc < -32768 || x2_calc > 32767)
+        {
+            printf ("error gadget width %lli out of Sint16 range!\n", x2_calc);
+            return (NULL);
+        }
+
+        x2 = (Sint16) x2_calc;
+    }
     y2 = y + text_height + (text_height / 2);
 
     input_x = x + char_width;
@@ -5801,7 +6036,6 @@ U1 *set_gadget_string (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 	string->passwd = 0;		// show input chars, can be set with "set_gadget_string_passwd" function
 
-    printf ("set_gadget_string: status = %i\n", string->status);
 
     if (! draw_gadget_string (screennum, gadget_index, GADGET_NOT_SELECTED))
     {
@@ -5887,13 +6121,21 @@ U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
  	   return (NULL);
     }
 
-/*
-    if (strlen_safe ((const char *) &data[value_address], STRINGMOD_MAXSTRLEN) > screen[screennum].gadget_string_string_len)
+    /* BUG-REPORT G5: text_lines and string_visible_len were never
+     * validated. visible_len == 0 caused division by zero (SIGFPE) in
+     * event_gadget_string_multiline; negative values caused huge
+     * malloc()s. Also keep visible_len*text_lines in S2 range. */
+    if (text_lines <= 0 || string_visible_len <= 0 ||
+        (string_visible_len + 1) * text_lines > 32767)
     {
-        printf ("set_gadget_string_multiline: error string value overflow!\n");
+        printf ("set_gadget_string_multiline: error invalid dimensions (lines %lli, visible %lli)!\n",
+                text_lines, string_visible_len);
         return (NULL);
     }
-*/
+
+    /* BUG-REPORT G5: the value overflow check was commented out while the
+     * value was still copied into the (visible_len+1)*text_lines buffer -
+     * replaced by the bounded, NUL-terminated copy below. */
 
     text_len = strlen_safe ((const char *) &data[text_address], STRINGMOD_MAXSTRLEN);
 
@@ -5903,7 +6145,7 @@ U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_string_multiline: error gadget index out of range!\n");
         return (NULL);
@@ -5949,12 +6191,23 @@ U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		S8 i ALIGN;
 		S8 max ALIGN;
 
+		/* BUG-REPORT G5: bounded, NUL-terminated copy. The old loop copied
+		 * exactly text_lines*string_visible_len bytes with no NUL
+		 * termination and could read past the source string. */
 		max = text_lines * string_visible_len;
 
 		for (i = 0; i < max; i++)
 		{
 			string->value[i] = data[value_address + i];
+			if (data[value_address + i] == '\0')
+			{
+				break;
+			}
 		}
+
+		/* ensure termination within the allocated buffer
+		 * ((string_visible_len + 1) * text_lines > max) */
+		string->value[i] = '\0';
 	}
 
     /* allocate space for display-buffer string */
@@ -5990,7 +6243,23 @@ U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     text_y = y + (text_height / 4);
 
     x = text_x + text_width + text_height;
-    x2 = (x + (string_visible_len + 1) * char_width) + (char_width * 2);
+
+    /* BUG-REPORT G32: compute in S8 and validate - the visible_len *
+     * char_width product used to wrap the Sint16 x2 with long strings
+     * or a wide font, giving a negative gadget width */
+    {
+        S8 x2_calc;
+
+        x2_calc = (S8) x + ((string_visible_len + 1) * (S8) char_width) + ((S8) char_width * 2);
+
+        if (x2_calc < -32768 || x2_calc > 32767)
+        {
+            printf ("error gadget width %lli out of Sint16 range!\n", x2_calc);
+            return (NULL);
+        }
+
+        x2 = (Sint16) x2_calc;
+    }
     y2 = y + (text_height * text_lines)  + (text_height / 2);
 
     input_x = x + char_width;
@@ -6025,7 +6294,6 @@ U1 *set_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 	string->passwd = 0;		// show input chars, can be set with "set_gadget_string_multiline_passwd" function
 
-    printf ("set_gadget_string_multiline: status = %i\n", string->status);
 
     if (! draw_gadget_string_multiline (screennum, gadget_index, GADGET_NOT_SELECTED))
     {
@@ -6099,7 +6367,7 @@ U1 *set_gadget_box (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_box: error gadget index out of range!\n");
         return (NULL);
@@ -6233,7 +6501,13 @@ U1 *set_gadget_box_grid (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     {
  	   printf ("set_gadget_box_grid: ERROR, stack corrupt!\n");
  	   return (NULL);
-   	}
+    }
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("set_gadget_box_grid: error gadget index out of range!\n");
+        return (NULL);
+    }
 
     if (! screen[screennum].gadget)
     {
@@ -6368,7 +6642,7 @@ U1 *set_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_slider: error gadget index out of range!\n");
         return (NULL);
@@ -6379,6 +6653,23 @@ U1 *set_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         printf ("set_gadget_slider: error no ttf font loaded!\n");
         return (NULL);
     }
+
+	/* BUG-REPORT G25: validate min/max/value BEFORE destroying the old
+	 * gadget and allocating the new one - the sense check used to run
+	 * after free_gadget()/malloc(), so a bad value left the gadget
+	 * half-initialized (old gadget destroyed, new one incomplete) */
+	if (min > max)
+	{
+		printf ("set_gadget_slider: error min > max!\n");
+		return (NULL);
+	}
+
+	// sense check
+	if (value < min || value > max)
+	{
+		printf ("set_gadget_slider: error value not in limits!\n");
+		return (NULL);
+	}
 
     free_gadget (screennum, gadget_index);
 
@@ -6407,12 +6698,7 @@ U1 *set_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    // sense check
-    if (value < min || value > max)
-    {
-        printf ("set_gagdet_slider: error value not in limits!\n");
-        return (NULL);
-    }
+    // sense check moved to the top of the function (BUG-REPORT G25)
 
     /* layout slider */
 
@@ -6434,8 +6720,6 @@ U1 *set_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     slider->value = value;
     slider->min = min;
     slider->max = max;
-
-	printf ("slider value: %lli\n", slider->value);
 
     if (! draw_gadget_slider (screennum, gadget_index, GADGET_NOT_SELECTED))
     {
@@ -6531,7 +6815,7 @@ U1 *set_gadget_slider_vert (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (gadget_index >= screen[screennum].gadgets)
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
     {
         printf ("set_gadget_slider_vert: error gadget index out of range!\n");
         return (NULL);
@@ -6543,6 +6827,23 @@ U1 *set_gadget_slider_vert (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
+	/* BUG-REPORT G25: validate min/max/value BEFORE destroying the old
+	 * gadget and allocating the new one - the sense check used to run
+	 * after free_gadget()/malloc(), so a bad value left the gadget
+	 * half-initialized (old gadget destroyed, new one incomplete) */
+	if (min > max)
+	{
+		printf ("set_gadget_slider_vert: error min > max!\n");
+		return (NULL);
+	}
+
+	// sense check
+	if (value < min || value > max)
+	{
+		printf ("set_gadget_slider_vert: error value not in limits!\n");
+		return (NULL);
+	}
+
     free_gadget (screennum, gadget_index);
 
     screen[screennum].gadget[gadget_index].gptr = (struct gadget_slider *) malloc (sizeof (struct gadget_slider));
@@ -6553,13 +6854,6 @@ U1 *set_gadget_slider_vert (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     }
 
     slider = (struct gadget_slider *) screen[screennum].gadget[gadget_index].gptr;
-
-    // sense check
-    if (value < min || value > max)
-    {
-        printf ("set_gagdet_slider_vert: error value not in limits!\n");
-        return (NULL);
-    }
 
     /* layout slider */
 
@@ -6627,6 +6921,12 @@ U1 *change_gadget_checkbox (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_checkbox: error gadget index out of range!\n");
+        return (NULL);
+    }
+
     if (! screen[screennum].gadget)
     {
         printf ("change_gadget_checkbox: error gadget list not allocated!\n");
@@ -6650,7 +6950,10 @@ U1 *change_gadget_checkbox (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     checkbox->value = value;
     checkbox->status = status;
 
-    if (! draw_gadget_checkbox (screennum, gadget_index, GADGET_NOT_SELECTED, screen[screennum].gadget_int_value))
+    /* BUG-REPORT G19: pass the new `value` - gadget_int_value is never
+     * assigned anywhere in this module (always 0), so the redraw always
+     * showed the wrong checkbox state */
+    if (! draw_gadget_checkbox (screennum, gadget_index, GADGET_NOT_SELECTED, (U1) value))
     {
         printf ("change_gadget_checkbox: error can't draw gadget!\n");
         return (NULL);
@@ -6696,6 +6999,12 @@ U1 *change_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_cycle: error gadget index out of range!\n");
+        return (NULL);
+    }
+
     if (! screen[screennum].gadget)
     {
         printf ("change_gadget_cycle: error gadget list not allocated!\n");
@@ -6716,10 +7025,20 @@ U1 *change_gadget_cycle (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
     cycle = (struct gadget_cycle *) screen[screennum].gadget[gadget_index].gptr;
 
+	/* BUG-REPORT G18/G6: validate value against the entry count before
+	 * storing it - it is later used to index cycle->text[] */
+	if (value < 0 || value >= (S8) cycle->menu_entries)
+	{
+		printf ("change_gadget_cycle: error value %lli out of range!\n", value);
+		return (NULL);
+	}
+
     cycle->value = value;
     cycle->status = status;
 
-    if (! draw_gadget_cycle (screennum, gadget_index, GADGET_NOT_SELECTED, screen[screennum].gadget_int_value))
+    /* BUG-REPORT G19: pass the new `value` (gadget_int_value is never
+     * assigned anywhere in this module) */
+    if (! draw_gadget_cycle (screennum, gadget_index, GADGET_NOT_SELECTED, (S4) value))
     {
         printf ("change_gadget_cycle: error can't draw gadget!\n");
         return (NULL);
@@ -6762,6 +7081,12 @@ U1 *change_gadget_string (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   printf ("change_gadget_string: ERROR, stack corrupt!\n");
 	   return (NULL);
 	}
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_string: error gadget index out of range!\n");
+        return (NULL);
+    }
 
     struct gadget_string *string;
 
@@ -6838,6 +7163,12 @@ U1 *change_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_string_multiline: error gadget index out of range!\n");
+        return (NULL);
+    }
+
     struct gadget_string_multiline *string;
 
     if (! screen[screennum].gadget)
@@ -6913,6 +7244,12 @@ U1 *get_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("get_gadget_string_multiline: error gadget index out of range!\n");
+        return (NULL);
+    }
+
 	if (! screen[screennum].gadget)
     {
         printf ("get_gadget_string_multiline: error gadget list not allocated!\n");
@@ -6932,6 +7269,16 @@ U1 *get_gadget_string_multiline (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     }
 
 	string = (struct gadget_string_multiline *) screen[screennum].gadget[gadget_index].gptr;
+
+	/* BUG-REPORT G7: bounds-check the destination in the VM data area -
+	 * the loop below writes text_lines * visible_len bytes */
+	#if BOUNDSCHECK
+	if (memory_bounds (text_address, string->text_lines * string->visible_len) != 0)
+	{
+		printf ("get_gadget_string_multiline: ERROR: dest string overflow!\n");
+		return (NULL);
+	}
+	#endif
 
 	ind = 0;
 	for (string_y = 0; string_y < string->text_lines; string_y++)
@@ -6985,6 +7332,12 @@ U1 *set_gadget_string_passwd (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   printf ("set_gadget_string_passwd: ERROR, stack corrupt!\n");
 	   return (NULL);
 	}
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("set_gadget_string_passwd: error gadget index out of range!\n");
+        return (NULL);
+    }
 
 	struct gadget_string *string;
 
@@ -7040,6 +7393,12 @@ U1 *change_gadget_box (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   printf ("change_gadget_box: ERROR, stack corrupt!\n");
 	   return (NULL);
 	}
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_box: error gadget index out of range!\n");
+        return (NULL);
+    }
 
     if (! screen[screennum].gadget)
     {
@@ -7124,6 +7483,12 @@ U1 *change_gadget_box_grid (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_box_grid: error gadget index out of range!\n");
+        return (NULL);
+    }
+
     if (! screen[screennum].gadget)
     {
         printf ("change_gadget_box_grid: error gadget list not allocated!\n");
@@ -7163,6 +7528,12 @@ U1 *get_gadget_box_grid (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     {
 		printf ("get_gadget_box_grid: ERROR, stack corrupt!\n");
 	  	return (NULL);
+    }
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("get_gadget_box_grid: error gadget index out of range!\n");
+        return (NULL);
     }
 
 	box = (struct gadget_box *) screen[screennum].gadget[gadget_index].gptr;
@@ -7213,6 +7584,12 @@ U1 *change_gadget_progress_bar (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   printf ("change_gadget_progress_bar: ERROR, stack corrupt!\n");
 	   return (NULL);
 	}
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_progress_bar: error gadget index out of range!\n");
+        return (NULL);
+    }
 
     if (! screen[screennum].gadget)
     {
@@ -7283,6 +7660,12 @@ U1 *change_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	   return (NULL);
 	}
 
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("change_gadget_slider: error gadget index out of range!\n");
+        return (NULL);
+    }
+
     if (! screen[screennum].gadget)
     {
         printf ("change_gadget_slider: error gadget list not allocated!\n");
@@ -7295,7 +7678,9 @@ U1 *change_gadget_slider (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
         return (NULL);
     }
 
-    if (screen[screennum].gadget[gadget_index].type != GADGET_SLIDER || screen[screennum].gadget[gadget_index].type != GADGET_SLIDER_VERT)
+    /* BUG-REPORT G9: `!= A || != B` is ALWAYS true (a type can never equal
+     * both constants), so this function could never succeed. Must be &&. */
+    if (screen[screennum].gadget[gadget_index].type != GADGET_SLIDER && screen[screennum].gadget[gadget_index].type != GADGET_SLIDER_VERT)
     {
         printf ("change_gadget_slider: error %lli not a slider bar gadget!\n", gadget_index);
         return (NULL);
@@ -7354,6 +7739,12 @@ U1 *get_gadget_x2y2 (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		printf ("get_gadget_x2y2: ERROR, stack corrupt!\n");
 		return (NULL);
 	}
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("get_gadget_x2y2: error gadget index out of range!\n");
+        return (NULL);
+    }
 
     if (! screen[screennum].gadget)
     {
@@ -7457,17 +7848,19 @@ U1 *get_mouse_state (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
     y = (S8) yf;
 
 	// set the buttons as pressed
-	if (! (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_LEFT)))
+	/* BUG-REPORT G20: the checks were negated - buttons were reported as
+	 * pressed exactly when they were NOT pressed */
+	if (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_LEFT))
 	{
 		mouse_button_left = 1;
 	}
 
-	if (! (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_MIDDLE)))
+	if (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_MIDDLE))
 	{
 		mouse_button_middle = 1;
 	}
 
-	if (! (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_RIGHT)))
+	if (buttonmask & SDL_BUTTON_MASK (SDL_BUTTON_RIGHT))
 	{
 		mouse_button_right= 1;
 	}
@@ -7642,7 +8035,6 @@ U1 *get_joystick_button (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	// check if button is pressed or not
 	S8 button ALIGN;
 	S8 button_state ALIGN = 0;
-	SDL_Event event;
 
 	sp = stpopi ((U1 *) &button, sp, sp_top);
 	if (sp == NULL)
@@ -7651,43 +8043,21 @@ U1 *get_joystick_button (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		return (NULL);
 	}
 
-	if (button > SDL_GetNumJoystickButtons (joystick) - 1)
+	/* BUG-REPORT G22: validate the button index (negative values were not
+	 * checked) and query the actual button state via SDL_GetJoystickButton()
+	 * instead of polling a single event - the old code reported 0 for a
+	 * held button whenever the one polled event was about something else.
+	 * With no joystick open, report "not pressed" as before. */
+	if (joystick != NULL)
 	{
-		printf ("get_joystick_button: ERROR no button: %lli !\n", button);
-		return (NULL);
-	}
-
-	SDL_PumpEvents ();
-	if (SDL_PollEvent (&event) == 1)
-	{
-		// there is some event, check if button is pressed
-		switch (event.type)
+		if (button < 0 || button > SDL_GetNumJoystickButtons (joystick) - 1)
 		{
-			case SDL_EVENT_JOYSTICK_BUTTON_DOWN:  /* Handle Joystick Button Presses */
-				if (event.jbutton.button == button)
-				{
-					// the checked button is pressed
-					button_state = 1;
-				}
-				break;
-
-			case SDL_EVENT_JOYSTICK_BUTTON_UP:
-				if (event.jbutton.button == button)
-				{
-					// the checked button is released
-					button_state = 0;
-				}
-				break;
+			printf ("get_joystick_button: ERROR no button: %lli !\n", button);
+			return (NULL);
 		}
+
+		button_state = SDL_GetJoystickButton (joystick, button);
 	}
-
-
-	/* old code, only working on button 0 !!!
-	// 1 = pressed, 0 = not pressed
-	SDL_PumpEvents ();
-	button_state = SDL_GetJoystickButton (joystick, button);
-	*/
-
 
 	sp = stpushi (button_state, sp, sp_bottom);
 	if (sp == NULL)
@@ -7707,7 +8077,10 @@ U1 *get_joystick_info (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 	S8 joystick_axis_max ALIGN = 0;
 	S8 joystick_buttons_max ALIGN = 0;
-	S8 joysticks ALIGN = 0;
+	int joysticks = 0;	// BUG-REPORT G21: SDL_GetJoysticks() expects int* count -
+						// passing &S8 was type punning (breaks on big endian)
+
+	const char *joystick_name;
 
 	sp = stpopi ((U1 *) &name_address, sp, sp_top);
 	if (sp == NULL)
@@ -7717,10 +8090,20 @@ U1 *get_joystick_info (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	}
 
 	joystick_id = SDL_GetJoysticks (&joysticks);
-	if (joysticks == 0)
+	if (joysticks == 0 || joystick_id == NULL)
 	{
 		// no joystick connected
 		// no joystick found set empty name and zero data
+
+		/* BUG-REPORT G21: the no-joystick branch had no bounds check */
+		#if BOUNDSCHECK
+		if (memory_bounds (name_address, 1) != 0)
+		{
+			printf ("get_joystick_info: ERROR name string overflow!\n");
+			return (NULL);
+		}
+		#endif
+
 		strcpy ((char *) &data[name_address], "");
 
 		joystick_axis_max = 0;
@@ -7728,7 +8111,16 @@ U1 *get_joystick_info (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	}
 	else
 	{
-		name_real_len = strlen_safe (SDL_GetJoystickNameForID (0), STRINGMOD_MAXSTRLEN);
+		/* BUG-REPORT G21: use the first real joystick ID (was hardcoded 0)
+		 * and handle a NULL name (SDL_GetJoystickNameForID can fail) */
+		joystick_name = SDL_GetJoystickNameForID (joystick_id[0]);
+		if (joystick_name == NULL)
+		{
+			printf ("get_joystick_info: ERROR can't get joystick name! %s\n", SDL_GetError ());
+			return (NULL);
+		}
+
+		name_real_len = strlen_safe (joystick_name, STRINGMOD_MAXSTRLEN);
 
         #if BOUNDSCHECK
 		if (memory_bounds (name_address, name_real_len) != 0)
@@ -7739,7 +8131,7 @@ U1 *get_joystick_info (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 		#endif
 
 		// save joystick name in string variable
-		strcpy ((char *) &data[name_address], SDL_GetJoystickNameForID (0));
+		strcpy ((char *) &data[name_address], joystick_name);
 
 		joystick_axis_max = SDL_GetNumJoystickAxes (joystick);
 		joystick_buttons_max = SDL_GetNumJoystickButtons (joystick);
@@ -7772,6 +8164,12 @@ U1 *get_key (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	SDL_Event event;
 	SDL_Keycode key;
 	S8 ret_key ALIGN = -1;	// set as no key
+
+	/* BUG-REPORT G22: pump the event queue first - SDL_PollEvent() without
+	 * a preceding pump can miss freshly generated events. NOTE: this still
+	 * only inspects the first queued event (a full redesign around
+	 * SDL_GetKeyboardState() would be needed for lossless key state). */
+	SDL_PumpEvents ();
 
 	if (SDL_PollEvent (&event) == 1)
 	{
@@ -7810,8 +8208,14 @@ U1 *unset_gadget (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	sp = stpopi ((U1 *) &gadget_index, sp, sp_top);
     if (sp == NULL)
     {
- 	   printf ("unset_gadet: error missing gadget index!\n");
+ 	   printf ("unset_gadget: error missing gadget index!\n");
        return (NULL);
+    }
+
+    if (gadget_index < 0 || gadget_index >= screen[screennum].gadgets)
+    {
+        printf ("unset_gadget: error gadget index out of range!\n");
+        return (NULL);
     }
 
 	if (! screen[screennum].gadget)
@@ -7839,7 +8243,10 @@ U1 *unset_gadget (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 U1 *copy_area (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
-	Sint16 x, y, width, height;
+	/* BUG-REPORT G24: stpopi() writes 8 bytes - popping into Sint16
+	 * variables overflowed the stack. Pop into S8 and validate instead. */
+	S8 x ALIGN, y ALIGN, width ALIGN, height ALIGN;
+	Sint16 x16, y16, width16, height16;
     S8 ret ALIGN = 0;
 
     sp = stpopi ((U1 *) &height, sp, sp_top);
@@ -7870,7 +8277,23 @@ U1 *copy_area (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
        return (NULL);
     }
 
-    ret = do_area_copy (x, y, width, height);
+    /* BUG-REPORT G24: validate against Sint16 range and screen size */
+    if (x < -32768 || x > 32767 || y < -32768 || y > 32767 ||
+        width < 1 || width > 32767 || height < 1 || height > 32767 ||
+        x + width > screen[screennum].width ||
+        y + height > screen[screennum].height)
+    {
+        printf ("copy_area: error area out of range!\n");
+        sp = stpushi (1, sp, sp_bottom);
+        return (sp);
+    }
+
+    x16 = (Sint16) x;
+    y16 = (Sint16) y;
+    width16 = (Sint16) width;
+    height16 = (Sint16) height;
+
+    ret = do_area_copy (x16, y16, width16, height16);
 
     sp = stpushi (ret, sp, sp_bottom);
 	if (sp == NULL)
@@ -7884,7 +8307,10 @@ U1 *copy_area (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 
 U1 *restore_area (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 {
-	Sint16 x, y, width, height;
+	/* BUG-REPORT G24: stpopi() writes 8 bytes - popping into Sint16
+	 * variables overflowed the stack. Pop into S8 and validate instead. */
+	S8 x ALIGN, y ALIGN, width ALIGN, height ALIGN;
+	Sint16 x16, y16, width16, height16;
     S8 ret ALIGN = 0;
 
     sp = stpopi ((U1 *) &height, sp, sp_top);
@@ -7911,23 +8337,40 @@ U1 *restore_area (U1 *sp, U1 *sp_top, U1 *sp_bottom, U1 *data)
 	sp = stpopi ((U1 *) &x, sp, sp_top);
     if (sp == NULL)
     {
- 	   printf ("restore_area: stack error!\n");
+        printf ("restore_area: stack error!\n");
        return (NULL);
     }
 
-    ret = restore_area_copy (x, y, width, height);
-
-    // cleanup!!!
-    if (copy_area_surface)
+    /* BUG-REPORT G24: validate against Sint16 range and screen size */
+    if (x < -32768 || x > 32767 || y < -32768 || y > 32767 ||
+        width < 1 || width > 32767 || height < 1 || height > 32767 ||
+        x + width > screen[screennum].width ||
+        y + height > screen[screennum].height)
     {
-        free (copy_area_surface);
-        copy_area_surface = NULL;
+        printf ("restore_area: error area out of range!\n");
+        sp = stpushi (1, sp, sp_bottom);
+        return (sp);
     }
 
+    x16 = (Sint16) x;
+    y16 = (Sint16) y;
+    width16 = (Sint16) width;
+    height16 = (Sint16) height;
+
+    ret = restore_area_copy (x16, y16, width16, height16);
+
+    // cleanup!!!
+    /* BUG-REPORT G10: use the SDL destroy functions, not free() */
     if (copy_area_renderer)
     {
-        free (copy_area_renderer);
+        SDL_DestroyRenderer (copy_area_renderer);
         copy_area_renderer = NULL;
+    }
+
+    if (copy_area_surface)
+    {
+        SDL_DestroySurface (copy_area_surface);
+        copy_area_surface = NULL;
     }
 
     sp = stpushi (ret, sp, sp_bottom);

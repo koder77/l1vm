@@ -1,3 +1,12 @@
+L1VM (4.0.5)
+	Bugfixes in the SDL 3.0 module found by Qwen 4.
+	Now the gadget number is also checked to be 0 or above.
+	And lots of other fixes in the code.
+
+	The SDL 2.0 code is unchanged.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Tue 29 December 2026 16:26 +010
+
 L1VM (4.0.4)
 	Fixes in all modules. The memory bounds init functions in the modules did not copy the whole struct.
 	Here is the fixed function:
