@@ -1,3 +1,8 @@
+L1VM (4.0.6)
+	Bufixes and improvements in the network module.
+
+-- Stefan Pietzonke <info@midnight-coding.de> Wed 30 December 2026 08:53 +010
+
 L1VM (4.0.5)
 	Bugfixes in the SDL 3.0 module found by Qwen 4.
 	Now the gadget number is also checked to be 0 or above.

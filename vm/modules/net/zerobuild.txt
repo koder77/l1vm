@@ -3,6 +3,9 @@
 [executable, shared, name = libl1vmnet.so]
 sources = net.c, ssl.c, ../../../lib-func/string.c, ../file/file-sandbox.c, ../lib/memory_bounds.c
 
+# note: this path does not resolve from the module directory; the build
+# system finds the headers via the top-level include/ path anyway, and the
+# sources use explicit ../../../include/global.h includes
 includes = ../include, /usr/local/include
 
 ccompiler = $CC
